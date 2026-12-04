@@ -1,0 +1,131 @@
+#include <iostream>
+#include <vector>
+#include <array>
+#include <cstdint>
+using namespace std;
+
+constexpr int REG_COUNT = 8;
+constexpr int MEM_WORDS = 1 << 16;
+constexpr int ROB_SIZE  = 8;
+
+enum class Op {LOAD, STORE, BEQ, CALL, RET, ADD, SUB, NOR, MUL};
+enum class FU {LOAD, STORE, BEQ, CALL_RET, ADD_SUB, NOR, MUL};
+
+struct FUConfig {
+    int numRS;
+    int execCycles;   // for LOAD/STORE: address calc only
+    int memCycles;    // LOAD: read at execute; STORE: write at commit
+};
+
+// order matches enum FU
+const array<FUConfig, 7> CONFIG = {{
+    {2, 2, 2},  // LOAD
+    {1, 2, 2},  // STORE
+    {2, 1, 0},  // BEQ
+    {1, 1, 0},  // CALL/RET
+    {2, 2, 0},  // ADD/SUB
+    {1, 1, 0},  // NOR
+    {1, 12, 0}  // MUL
+}};
+
+
+struct Memory{
+    vector<int16_t> Mem;
+
+    void populate_mem();
+    void load_data_into_mem(int16_t address, int16_t data);
+};
+
+struct RegFile{
+    vector<int16_t> reg;
+};
+
+struct ROBEntry{
+   
+};
+
+class Simulator {
+
+
+    public:
+    // ================= SETUP, I/O, REPORTING =================
+    // TODO [Member 1]
+    Simulator(const array<FUConfig, 7>& config = CONFIG);
+    // TODO [Member 1]
+    void setStartAddress(uint16_t addr);
+    // TODO [Member 1]: validates ranges (5-bit load/store offset, 7-bit call label)
+    bool parseInstruction(const string& line, Instruction& out);
+    // TODO [Member 1]
+    void addInstruction(const Instruction& inst);
+    // TODO [Member 1]
+    void loadData(uint16_t addr, uint16_t value);
+    // TODO [Member 1]: loops step() until the program drains
+    void run();
+    // TODO [Member 1]: advances one cycle, returns false when finished
+    bool step();
+    // TODO [Member 1]
+    void printTimingTable() const;
+    // TODO [Member 1]
+    void printMetrics() const;
+    // TODO [Member 1]
+    double getIPC() const;
+    // TODO [Member 1]
+    double getMispredictionRate() const;
+
+private:
+    // ================= ISSUE + COMMIT + ROB =================
+    // TODO [Member 1]: issues the instruction at pc if an RS and a ROB slot are free
+    bool issue();
+    // TODO [Member 1]
+    FU fuTypeOf(Op op) const;
+    // TODO [Member 1]: returns the RS index, or -1 if none is free
+    int findFreeRS(FU type) const;
+    // TODO [Member 1]: reads the register status table, then the ROB, then the register file
+    void readOperand(int reg, uint16_t& value, int& tag) const;
+    // TODO [Member 1]: returns the new ROB index
+    int allocateROB(const Instruction& inst, int instrIdx);
+    // TODO [Member 1]
+    bool robFull() const;
+    // TODO [Member 1]
+    bool robEmpty() const;
+    // TODO [Member 1]
+    int nextROBIdx(int idx) const;
+    // TODO [Member 1]: true if robA is older than robB (relative to head)
+    bool isOlder(int robA, int robB) const;
+    // TODO [Member 1]: retires the head entry; handles BEQ misprediction and RET/CALL redirect
+    void commit();
+    // TODO [Member 1]: multi-cycle store write to memory at commit
+    void commitStore(ROBEntry& entry);
+    // TODO [Member 1]: squashes all entries younger than the branch, clears RS and regStatus, redirects pc
+    void flushPipeline(int branchRobIdx, uint16_t correctPC);
+
+    // ================= EXECUTE + WRITE (CDB) =================
+    // TODO [Member 2]: for each busy RS, starts or advances execution
+    void execute();
+    // TODO [Member 2]: true when Qj and Qk are both -1
+    bool operandsReady(const ReservationStation& station) const;
+    // TODO [Member 2]
+    void advanceExecution(int rsIdx);
+    // TODO [Member 2]: ADD, SUB, NOR, MUL (keeps the low 16 bits)
+    uint16_t computeALU(Op op, uint16_t a, uint16_t b) const;
+    // TODO [Member 2]: base + sign-extended offset
+    uint16_t computeEffectiveAddress(uint16_t base, int16_t offset) const;
+    // TODO [Member 2]: a load may read memory only when all older stores have known addresses
+    bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
+    // TODO [Member 2]: if an older store matches the address, takes its value
+    bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t& value) const;
+    // TODO [Member 2]: BEQ compare and target; fills taken and target in the ROB entry
+    void resolveBranch(int rsIdx);
+    // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
+    void writeBack();
+    // TODO [Member 2]: CDB broadcast, updates Vj/Vk/Qj/Qk in every waiting RS
+    void broadcast(int robIdx, uint16_t value);
+    // TODO [Member 2]
+    void freeRS(int rsIdx);
+};
+
+
+
+int main() {
+
+}
