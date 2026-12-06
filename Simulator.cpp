@@ -6,57 +6,97 @@ using namespace std;
 
 constexpr int REG_COUNT = 8;
 constexpr int MEM_WORDS = 1 << 16;
-constexpr int ROB_SIZE  = 8;
+constexpr int ROB_SIZE = 8;
 
-enum class Op {LOAD, STORE, BEQ, CALL, RET, ADD, SUB, NOR, MUL};
-enum class FU {LOAD, STORE, BEQ, CALL_RET, ADD_SUB, NOR, MUL};
+enum class Op //Supported Operations
+{
+    LOAD,
+    STORE,
+    BEQ,
+    CALL,
+    RET,
+    ADD,
+    SUB,
+    NOR,
+    MUL
+};
+enum class FU 
+{
+    LOAD,
+    STORE,
+    BEQ,
+    CALL_RET,
+    ADD_SUB,
+    NOR,
+    MUL
+};
 
-struct FUConfig {
+struct FUConfig
+{
     int numRS;
-    int execCycles;   // for LOAD/STORE: address calc only
-    int memCycles;    // LOAD: read at execute; STORE: write at commit
+    int execCycles; // for LOAD/STORE: address calc only
+    int memCycles;  // LOAD: read at execute; STORE: write at commit
 };
 
 // order matches enum FU
 const array<FUConfig, 7> CONFIG = {{
-    {2, 2, 2},  // LOAD
-    {1, 2, 2},  // STORE
-    {2, 1, 0},  // BEQ
-    {1, 1, 0},  // CALL/RET
-    {2, 2, 0},  // ADD/SUB
-    {1, 1, 0},  // NOR
-    {1, 12, 0}  // MUL
+    {2, 2, 2}, // LOAD
+    {1, 2, 2}, // STORE
+    {2, 1, 0}, // BEQ
+    {1, 1, 0}, // CALL/RET
+    {2, 2, 0}, // ADD/SUB
+    {1, 1, 0}, // NOR
+    {1, 12, 0} // MUL
 }};
 
+struct Instruction
+{
+};
 
-struct Memory{
+struct ReservationStation
+{
+    bool busy = false;
+    Op op;
+    uint16_t Vj = 0, Vk = 0; // operand values
+    int Qj = -1, Qk = -1;    // ROB tag producing the operand; -1 = ready
+    int dest = -1;           // ROB index that receives the result
+    int16_t imm = 0;         // load/store offset, BEQ offset, CALL label
+    uint16_t A = 0;          // effective address for LW/SW
+    uint16_t pc = 0;         // this instruction's PC
+    int cyclesLeft = 0;
+    bool executing = false, done = false;
+};
+
+struct Memory
+{
     vector<int16_t> Mem;
 
     void populate_mem();
     void load_data_into_mem(int16_t address, int16_t data);
 };
 
-struct RegFile{
+struct RegFile
+{
     vector<int16_t> reg;
 };
 
-struct ROBEntry{
-   
+struct ROBEntry
+{
 };
 
-class Simulator {
+class Simulator
+{
 
-
-    public:
+public:
     // ================= SETUP, I/O, REPORTING =================
     // TODO [Member 1]
-    Simulator(const array<FUConfig, 7>& config = CONFIG);
+    Simulator(const array<FUConfig, 7> &config = CONFIG);
     // TODO [Member 1]
     void setStartAddress(uint16_t addr);
     // TODO [Member 1]: validates ranges (5-bit load/store offset, 7-bit call label)
-    bool parseInstruction(const string& line, Instruction& out);
+    bool parseInstruction(const string &line, Instruction &out);
     // TODO [Member 1]
-    void addInstruction(const Instruction& inst);
+    void addInstruction(const Instruction &inst);
     // TODO [Member 1]
     void loadData(uint16_t addr, uint16_t value);
     // TODO [Member 1]: loops step() until the program drains
@@ -81,9 +121,9 @@ private:
     // TODO [Member 1]: returns the RS index, or -1 if none is free
     int findFreeRS(FU type) const;
     // TODO [Member 1]: reads the register status table, then the ROB, then the register file
-    void readOperand(int reg, uint16_t& value, int& tag) const;
+    void readOperand(int reg, uint16_t &value, int &tag) const;
     // TODO [Member 1]: returns the new ROB index
-    int allocateROB(const Instruction& inst, int instrIdx);
+    int allocateROB(const Instruction &inst, int instrIdx);
     // TODO [Member 1]
     bool robFull() const;
     // TODO [Member 1]
@@ -95,7 +135,7 @@ private:
     // TODO [Member 1]: retires the head entry; handles BEQ misprediction and RET/CALL redirect
     void commit();
     // TODO [Member 1]: multi-cycle store write to memory at commit
-    void commitStore(ROBEntry& entry);
+    void commitStore(ROBEntry &entry);
     // TODO [Member 1]: squashes all entries younger than the branch, clears RS and regStatus, redirects pc
     void flushPipeline(int branchRobIdx, uint16_t correctPC);
 
@@ -103,7 +143,7 @@ private:
     // TODO [Member 2]: for each busy RS, starts or advances execution
     void execute();
     // TODO [Member 2]: true when Qj and Qk are both -1
-    bool operandsReady(const ReservationStation& station) const;
+    bool operandsReady(const ReservationStation &station) const;
     // TODO [Member 2]
     void advanceExecution(int rsIdx);
     // TODO [Member 2]: ADD, SUB, NOR, MUL (keeps the low 16 bits)
@@ -113,7 +153,7 @@ private:
     // TODO [Member 2]: a load may read memory only when all older stores have known addresses
     bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
     // TODO [Member 2]: if an older store matches the address, takes its value
-    bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t& value) const;
+    bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const;
     // TODO [Member 2]: BEQ compare and target; fills taken and target in the ROB entry
     void resolveBranch(int rsIdx);
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
@@ -124,8 +164,6 @@ private:
     void freeRS(int rsIdx);
 };
 
-
-
-int main() {
-
+int main()
+{
 }
