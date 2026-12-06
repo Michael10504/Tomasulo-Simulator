@@ -2,6 +2,7 @@
 #include <vector>
 #include <array>
 #include <cstdint>
+#include <stdexcept>
 using namespace std;
 
 constexpr int REG_COUNT = 8;
@@ -106,9 +107,7 @@ private:
     bool operandsReady(const ReservationStation& station) const;
     // TODO [Member 2]
     void advanceExecution(int rsIdx);
-    // TODO [Member 2]: ADD, SUB, NOR, MUL (keeps the low 16 bits)
     uint16_t computeALU(Op op, uint16_t a, uint16_t b) const;
-    // TODO [Member 2]: base + sign-extended offset
     uint16_t computeEffectiveAddress(uint16_t base, int16_t offset) const;
     // TODO [Member 2]: a load may read memory only when all older stores have known addresses
     bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
@@ -124,7 +123,24 @@ private:
     void freeRS(int rsIdx);
 };
 
+uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const {
+    switch (op) {
+        case Op::ADD:
+            return a + b;
+        case Op::SUB:
+            return a - b;
+        case Op::NOR:
+            return ~(a | b);
+        case Op::MUL:
+            return static_cast<uint32_t>(a) * static_cast<uint32_t>(b);
+        default:
+            throw invalid_argument("ADD, SUB, NOR, or MUL Only");
+    }
+}
 
+uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const {
+    return base + offset;
+}
 
 int main() {
 
