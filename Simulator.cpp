@@ -45,6 +45,14 @@ struct ROBEntry{
    
 };
 
+struct ReservationStation {
+    int Qj = -1;
+    int Qk = -1;
+    uint16_t Vj = 0;
+    uint16_t Vk = 0;
+    bool busy = false;
+};
+
 class Simulator {
 
 
@@ -74,6 +82,8 @@ class Simulator {
     double getMispredictionRate() const;
 
 private:
+    vector<ReservationStation> reservationStations;
+
     // ================= ISSUE + COMMIT + ROB =================
     // TODO [Member 1]: issues the instruction at pc if an RS and a ROB slot are free
     bool issue();
@@ -103,7 +113,6 @@ private:
     // ================= EXECUTE + WRITE (CDB) =================
     // TODO [Member 2]: for each busy RS, starts or advances execution
     void execute();
-    // TODO [Member 2]: true when Qj and Qk are both -1
     bool operandsReady(const ReservationStation& station) const;
     // TODO [Member 2]
     void advanceExecution(int rsIdx);
@@ -117,11 +126,14 @@ private:
     void resolveBranch(int rsIdx);
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
     void writeBack();
-    // TODO [Member 2]: CDB broadcast, updates Vj/Vk/Qj/Qk in every waiting RS
     void broadcast(int robIdx, uint16_t value);
     // TODO [Member 2]
     void freeRS(int rsIdx);
 };
+
+bool Simulator::operandsReady(const ReservationStation& station) const {
+    return station.Qj == -1 && station.Qk == -1;
+}
 
 uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const {
     switch (op) {
@@ -140,6 +152,24 @@ uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const {
 
 uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const {
     return base + offset;
+}
+
+void Simulator::broadcast(int robIdx, uint16_t value) {
+    for (ReservationStation& station : reservationStations) {
+        if (!station.busy) {
+            continue;
+        }
+
+        if (station.Qj == robIdx) {
+            station.Vj = value;
+            station.Qj = -1;
+        }
+
+        if (station.Qk == robIdx) {
+            station.Vk = value;
+            station.Qk = -1;
+        }
+    }
 }
 
 int main() {
