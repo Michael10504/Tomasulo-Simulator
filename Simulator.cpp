@@ -80,10 +80,13 @@ struct ReservationStation
 
 struct Memory
 {
-    vector<int16_t> Mem;
+    vector<int16_t> Mem = vector<int16_t>(MEM_WORDS); // one word for each 16-bit address
 
     void populate_mem();
-    void load_data_into_mem(int16_t address, int16_t data);
+    void load_data_into_mem(uint16_t address, int16_t data)
+    {
+        Mem[address] = data;
+    }
 };
 
 struct RegFile
@@ -95,11 +98,11 @@ struct ROBEntry
 {
     bool ready = false, busy = false;
     Op op;
-    int dest = -1;      // register index for R-Type
-    uint16_t addr = 0;  // store address
+    int dest = -1;             // register index for R-Type
+    uint16_t addr = 0;         // store address
     bool addressReady = false; //  true when store is ready
-    uint16_t result;    // result or store data
-    bool taken = false; // Branch outcome
+    uint16_t result;           // result or store data
+    bool taken = false;        // Branch outcome
     uint16_t target = 0;
     int instrIdx = -1; // linking back to timing table
 };
@@ -108,6 +111,7 @@ class Simulator
 {
     vector<Instruction> program;
     vector<Instruction> timingHistory; // To track the timing history of each instruction
+    Memory memory;
     uint16_t startAddress = 0;
     uint16_t pc = 0; // we start at address zero for pc
     vector<ReservationStation> RS;
@@ -121,11 +125,8 @@ public:
     void setStartAddress(uint16_t addr); // addr will be provided by the user
     bool parseInstruction(const string &line, Instruction &out);
     void addInstruction(const Instruction &inst); // adds the instruction to the program
-    // TODO [Member 1]
     void loadData(uint16_t addr, uint16_t value);
-    // TODO [Member 1]: loops step() until the program drains
     void run();
-    // TODO [Member 1]: advances one cycle, returns false when finished
     bool step();
     void printTimingTable() const;
     void printMetrics() const;
@@ -133,6 +134,8 @@ public:
     double getMispredictionRate() const; // fraction of committed BEQs that were taken
 
 private:
+    bool isFinished() const;
+
     // ================= ISSUE + COMMIT + ROB =================
     bool issue();
     // TODO [Member 1]
@@ -254,16 +257,52 @@ void Simulator::addInstruction(const Instruction &inst)
     program.push_back(inst);
 }
 
+void Simulator::loadData(uint16_t addr, uint16_t value)
+{
+    memory.load_data_into_mem(addr, static_cast<int16_t>(value));
+}
+
+void Simulator::run()
+{
+    while (step())
+    {
+        // keep stepping while there are instructions left to issue or commit
+    }
+}
+
+bool Simulator::isFinished() const
+{
+    const uint16_t index = static_cast<uint16_t>(pc - startAddress);
+    return index >= program.size() && robEmpty();
+}
+
+bool Simulator::step()
+{
+    if (isFinished())
+        return false; // an empty program takes zero cycles
+
+    ++cycle;
+    // work backwards so an instruction issued this cycle starts executing next cycle at the earliest
+    commit();
+    writeBack();
+    execute();
+    issue();
+
+    return !isFinished(); // the last commit counts as a cycle
+}
+
 void Simulator::printTimingTable() const
 {
     static const array<const char *, 9> mnemonics = {
         "LOAD", "STORE", "BEQ", "CALL", "RET", "ADD", "SUB", "NOR", "MUL"};
-    auto stage = [](int timestamp) {
+    auto stage = [](int timestamp)
+    {
         return timestamp < 0 ? string("-") : to_string(timestamp);
     };
 
     auto printRow = [](const string &instruction, const string &issue, const string &start,
-                       const string &end, const string &write, const string &commit) {
+                       const string &end, const string &write, const string &commit)
+    {
         ostringstream line;
         line << left << setw(24) << instruction << setw(8) << issue << setw(14) << start
              << setw(14) << end << setw(8) << write << commit << '\n';
@@ -303,7 +342,8 @@ void Simulator::printTimingTable() const
 double Simulator::getIPC() const
 {
     const auto committed = count_if(timingHistory.begin(), timingHistory.end(),
-                                    [](const Instruction &inst) { return inst.commit >= 0; });
+                                    [](const Instruction &inst)
+                                    { return inst.commit >= 0; });
     return cycle == 0 ? 0.0 : static_cast<double>(committed) / cycle;
 }
 
@@ -427,7 +467,8 @@ void Simulator::execute()
     }
 }
 
-bool Simulator::operandsReady(const ReservationStation& station) const {
+bool Simulator::operandsReady(const ReservationStation &station) const
+{
     return station.Qj == -1 && station.Qk == -1;
 }
 
@@ -452,33 +493,40 @@ bool Simulator::forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value)
     return true;
 }
 
-void Simulator::resolveBranch(int rsIdx) {
-    const ReservationStation& station = RS[rsIdx];
-    ROBEntry& entry = ROB[station.dest];
+void Simulator::resolveBranch(int rsIdx)
+{
+    const ReservationStation &station = RS[rsIdx];
+    ROBEntry &entry = ROB[station.dest];
     entry.taken = station.Vj == station.Vk;
     timingHistory[entry.instrIdx].branchTaken = entry.taken;
     entry.target = station.pc + 1 + station.imm;
 }
 
-void Simulator::broadcast(int robIdx, uint16_t value) {
-    for (ReservationStation& station : RS) {
-        if (!station.busy) {
+void Simulator::broadcast(int robIdx, uint16_t value)
+{
+    for (ReservationStation &station : RS)
+    {
+        if (!station.busy)
+        {
             continue;
         }
 
-        if (station.Qj == robIdx) {
+        if (station.Qj == robIdx)
+        {
             station.Vj = value;
             station.Qj = -1;
         }
 
-        if (station.Qk == robIdx) {
+        if (station.Qk == robIdx)
+        {
             station.Vk = value;
             station.Qk = -1;
         }
     }
 }
 
-void Simulator::freeRS(int rsIdx) {
+void Simulator::freeRS(int rsIdx)
+{
     RS[rsIdx] = ReservationStation{};
 }
 
