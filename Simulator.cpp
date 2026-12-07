@@ -91,6 +91,7 @@ struct ROBEntry
     Op op;
     int dest = -1;      // register index for R-Type
     uint16_t addr = 0;  // store address
+    bool addressReady = false; //  true when store is ready
     uint16_t result;    // result or store data
     bool taken = false; // Branch outcome
     uint16_t target = 0;
@@ -158,7 +159,6 @@ private:
     void flushPipeline(int branchRobIdx, uint16_t correctPC);
 
     // ================= EXECUTE + WRITE (CDB) =================
-    // TODO [Member 2]: for each busy RS, starts or advances execution
     void execute();
     bool operandsReady(const ReservationStation &station) const;
     // TODO [Member 2]
@@ -167,7 +167,6 @@ private:
     uint16_t computeEffectiveAddress(uint16_t base, int16_t offset) const;
     // TODO [Member 2]: a load may read memory only when all older stores have known addresses
     bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
-    // TODO [Member 2]: if an older store matches the address, takes its value
     bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const;
     void resolveBranch(int rsIdx);
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
@@ -270,8 +269,42 @@ uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const
     return base + offset;
 }
 
+void Simulator::execute()
+{
+    for (int rsIdx = 0; rsIdx < static_cast<int>(RS.size()); ++rsIdx)
+    {
+        const ReservationStation &station = RS[rsIdx];
+        if (!station.busy || station.done)
+            continue;
+
+        if (station.executing || operandsReady(station))
+            advanceExecution(rsIdx);
+    }
+}
+
 bool Simulator::operandsReady(const ReservationStation& station) const {
     return station.Qj == -1 && station.Qk == -1;
+}
+
+bool Simulator::forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const
+{
+    int matchingStore = -1;
+    for (int robIdx = 0; robIdx < ROB_SIZE; ++robIdx)
+    {
+        const ROBEntry &entry = ROB[robIdx];
+        if (!entry.busy || entry.op != Op::STORE || !entry.addressReady ||
+            entry.addr != addr || !isOlder(robIdx, loadRobIdx))
+            continue;
+
+        if (matchingStore == -1 || isOlder(matchingStore, robIdx))
+            matchingStore = robIdx;
+    }
+
+    if (matchingStore == -1)
+        return false;
+
+    value = ROB[matchingStore].result;
+    return true;
 }
 
 void Simulator::resolveBranch(int rsIdx) {
