@@ -158,7 +158,6 @@ private:
     void flushPipeline(int branchRobIdx, uint16_t correctPC);
 
     // ================= EXECUTE + WRITE (CDB) =================
-    // TODO [Member 2]: for each busy RS, starts or advances execution
     void execute();
     bool operandsReady(const ReservationStation &station) const;
     // TODO [Member 2]
@@ -268,6 +267,19 @@ uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const
 uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const
 {
     return base + offset;
+}
+
+void Simulator::execute()
+{
+    for (int rsIdx = 0; rsIdx < static_cast<int>(RS.size()); ++rsIdx)
+    {
+        const ReservationStation &station = RS[rsIdx];
+        if (!station.busy || station.done)
+            continue;
+
+        if (station.executing || operandsReady(station))
+            advanceExecution(rsIdx);
+    }
 }
 
 bool Simulator::operandsReady(const ReservationStation& station) const {
