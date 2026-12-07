@@ -42,7 +42,8 @@ struct RegFile{
 };
 
 struct ROBEntry{
-   
+    bool taken = false;
+    uint16_t target = 0;
 };
 
 struct ReservationStation {
@@ -51,6 +52,9 @@ struct ReservationStation {
     uint16_t Vj = 0;
     uint16_t Vk = 0;
     bool busy = false;
+    int dest = -1;
+    int16_t imm = 0;
+    uint16_t pc = 0;
 };
 
 class Simulator {
@@ -83,6 +87,7 @@ class Simulator {
 
 private:
     vector<ReservationStation> reservationStations;
+    array<ROBEntry, ROB_SIZE> ROB{};
 
     // ================= ISSUE + COMMIT + ROB =================
     // TODO [Member 1]: issues the instruction at pc if an RS and a ROB slot are free
@@ -122,7 +127,6 @@ private:
     bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
     // TODO [Member 2]: if an older store matches the address, takes its value
     bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t& value) const;
-    // TODO [Member 2]: BEQ compare and target; fills taken and target in the ROB entry
     void resolveBranch(int rsIdx);
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
     void writeBack();
@@ -151,6 +155,13 @@ uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const {
 
 uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const {
     return base + offset;
+}
+
+void Simulator::resolveBranch(int rsIdx) {
+    const ReservationStation& station = reservationStations[rsIdx];
+    ROBEntry& entry = ROB[station.dest];
+    entry.taken = (station.Vj == station.Vk) ? true : false;
+    entry.target = station.pc + 1 + station.imm;
 }
 
 void Simulator::broadcast(int robIdx, uint16_t value) {
