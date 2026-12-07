@@ -1,4 +1,6 @@
 #include <iostream>
+#include <iomanip>
+#include <algorithm>
 #include <vector>
 #include <array>
 #include <cstdint>
@@ -59,6 +61,7 @@ struct Instruction
     int rA = 0, rB = 0, rC = 0;
     int16_t imm = 0; // LOAD/STORE offset, BEQ offset, or CALL target
     int issue = -1, execStart = -1, execEnd = -1, write = -1, commit = -1;
+    bool branchTaken = false;
 };
 
 struct ReservationStation
@@ -124,18 +127,13 @@ public:
     void run();
     // TODO [Member 1]: advances one cycle, returns false when finished
     bool step();
-    // TODO [Member 1]
     void printTimingTable() const;
-    // TODO [Member 1]
     void printMetrics() const;
-    // TODO [Member 1]
     double getIPC() const;
-    // TODO [Member 1]
-    double getMispredictionRate() const;
+    double getMispredictionRate() const; // fraction of committed BEQs that were taken
 
 private:
     // ================= ISSUE + COMMIT + ROB =================
-    // TODO [Member 1]: issues the instruction at pc if an RS and a ROB slot are free
     bool issue();
     // TODO [Member 1]
     FU fuTypeOf(Op op) const;
@@ -254,6 +252,83 @@ bool Simulator::parseInstruction(const string &line, Instruction &out)
 void Simulator::addInstruction(const Instruction &inst)
 {
     program.push_back(inst);
+}
+
+void Simulator::printTimingTable() const
+{
+    static const array<const char *, 9> mnemonics = {
+        "LOAD", "STORE", "BEQ", "CALL", "RET", "ADD", "SUB", "NOR", "MUL"};
+    auto stage = [](int timestamp) {
+        return timestamp < 0 ? string("-") : to_string(timestamp);
+    };
+
+    auto printRow = [](const string &instruction, const string &issue, const string &start,
+                       const string &end, const string &write, const string &commit) {
+        ostringstream line;
+        line << left << setw(24) << instruction << setw(8) << issue << setw(14) << start
+             << setw(14) << end << setw(8) << write << commit << '\n';
+        cout << line.str();
+    };
+    printRow("Instruction", "Issue", "Exec start", "Exec end", "Write", "Commit");
+    for (const Instruction &inst : timingHistory)
+    {
+        ostringstream assembly;
+        assembly << mnemonics.at(static_cast<size_t>(inst.op));
+        switch (inst.op)
+        {
+        case Op::LOAD:
+        case Op::STORE:
+            assembly << " R" << inst.rA << ", " << inst.imm << "(R" << inst.rB << ')';
+            break;
+        case Op::BEQ:
+            assembly << " R" << inst.rA << ", R" << inst.rB << ", " << inst.imm;
+            break;
+        case Op::CALL:
+            assembly << ' ' << inst.imm;
+            break;
+        case Op::RET:
+            break;
+        case Op::ADD:
+        case Op::SUB:
+        case Op::NOR:
+        case Op::MUL:
+            assembly << " R" << inst.rA << ", R" << inst.rB << ", R" << inst.rC;
+            break;
+        }
+        printRow(assembly.str(), stage(inst.issue), stage(inst.execStart), stage(inst.execEnd),
+                 stage(inst.write), stage(inst.commit));
+    }
+}
+
+double Simulator::getIPC() const
+{
+    const auto committed = count_if(timingHistory.begin(), timingHistory.end(),
+                                    [](const Instruction &inst) { return inst.commit >= 0; });
+    return cycle == 0 ? 0.0 : static_cast<double>(committed) / cycle;
+}
+
+double Simulator::getMispredictionRate() const
+{
+    size_t branches = 0, mispredictions = 0;
+    for (const Instruction &inst : timingHistory)
+    {
+        if (inst.op == Op::BEQ && inst.commit >= 0)
+        {
+            ++branches;
+            if (inst.branchTaken) // BEQ is always predicted not taken
+                ++mispredictions;
+        }
+    }
+    return (branches == 0) ? 0.0 : static_cast<double>(mispredictions) / branches;
+}
+
+void Simulator::printMetrics() const
+{
+    ostringstream report;
+    report << "Total execution time: " << cycle << " cycles\n"
+           << fixed << setprecision(2) << "IPC: " << getIPC() << '\n'
+           << "Branch misprediction percentage: " << 100.0 * getMispredictionRate() << "%\n";
+    cout << report.str();
 }
 
 bool Simulator::issue()
@@ -380,7 +455,8 @@ bool Simulator::forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value)
 void Simulator::resolveBranch(int rsIdx) {
     const ReservationStation& station = RS[rsIdx];
     ROBEntry& entry = ROB[station.dest];
-    entry.taken = (station.Vj == station.Vk) ? true : false;
+    entry.taken = station.Vj == station.Vk;
+    timingHistory[entry.instrIdx].branchTaken = entry.taken;
     entry.target = station.pc + 1 + station.imm;
 }
 
