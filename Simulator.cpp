@@ -3,6 +3,9 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <sstream>
+#include <string>
+#include <unordered_map>
 using namespace std;
 
 constexpr int REG_COUNT = 8;
@@ -54,7 +57,7 @@ struct Instruction
 {
     Op op;
     int rA = 0, rB = 0, rC = 0;
-    int16_t imm = 0; // For LW/SW
+    int16_t imm = 0; // LOAD/STORE offset, BEQ offset, or CALL target
     int issue = -1, execStart = -1, execEnd = -1, write = -1, commit = -1;
 };
 
@@ -112,7 +115,6 @@ public:
     // TODO [Member 1]
     Simulator(const array<FUConfig, 7> &config = CONFIG);
     void setStartAddress(uint16_t addr); // addr will be provided by the user
-    // TODO [Member 1]: validates ranges (5-bit load/store offset, 7-bit call label)
     bool parseInstruction(const string &line, Instruction &out);
     void addInstruction(const Instruction &inst); // adds the instruction to the program
     // TODO [Member 1]
@@ -184,6 +186,74 @@ void Simulator::setStartAddress(uint16_t addr)
 {
     startAddress = addr;
     pc = addr;
+}
+
+bool Simulator::parseInstruction(const string &line, Instruction &out)
+{
+    static const unordered_map<string, Op> operations = {
+        {"LOAD", Op::LOAD}, {"STORE", Op::STORE}, {"BEQ", Op::BEQ}, {"CALL", Op::CALL}, {"RET", Op::RET}, {"ADD", Op::ADD}, {"SUB", Op::SUB}, {"NOR", Op::NOR}, {"MUL", Op::MUL}}; // The set of accepted operations in the project description
+
+    istringstream iss(line);
+    string mnemonic; // to take the operation from the line
+    if (!(iss >> mnemonic))
+        return false;
+
+    const auto operation = operations.find(mnemonic);
+    if (operation == operations.end())
+        return false;
+
+    auto readRegister = [&](int &reg)
+    {
+        char prefix, digit;
+        if (!(iss >> prefix) || (prefix != 'R' && prefix != 'r') || !iss.get(digit))
+            return false;
+        if (digit < '0' || digit >= '0' + REG_COUNT)
+            return false;
+        reg = digit - '0';
+        return true;
+    };
+    auto consume = [&](char expected)
+    {
+        char actual;
+        return (iss >> actual) && actual == expected;
+    };
+
+    Instruction parsed{};
+    parsed.op = operation->second;
+    switch (parsed.op)
+    {
+    case Op::LOAD:
+    case Op::STORE:
+        if (!readRegister(parsed.rA) || !consume(',') || !(iss >> parsed.imm) ||
+            parsed.imm < -16 || parsed.imm > 15 || !consume('(') ||
+            !readRegister(parsed.rB) || !consume(')')) // Correct 5-bit immediate values and making sure the format is correct
+            return false;
+        break;
+    case Op::BEQ:
+        if (!readRegister(parsed.rA) || !consume(',') || !readRegister(parsed.rB) ||
+            !consume(',') || !(iss >> parsed.imm))
+            return false;
+        break;
+    case Op::CALL:
+        if (!(iss >> parsed.imm) || parsed.imm < -64 || parsed.imm > 63)
+            return false;
+        break;
+    case Op::RET:
+        break;
+    case Op::ADD:
+    case Op::SUB:
+    case Op::NOR:
+    case Op::MUL:
+        if (!readRegister(parsed.rA) || !consume(',') || !readRegister(parsed.rB) ||
+            !consume(',') || !readRegister(parsed.rC))
+            return false;
+        break;
+    }
+
+    if (!(iss >> ws).eof())
+        return false;
+    out = parsed;
+    return true;
 }
 
 void Simulator::addInstruction(const Instruction &inst)
