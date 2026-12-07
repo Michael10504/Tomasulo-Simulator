@@ -127,7 +127,6 @@ private:
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
     void writeBack();
     void broadcast(int robIdx, uint16_t value);
-    // TODO [Member 2]
     void freeRS(int rsIdx);
 };
 
@@ -170,6 +169,10 @@ void Simulator::broadcast(int robIdx, uint16_t value) {
             station.Qk = -1;
         }
     }
+}
+
+void Simulator::freeRS(int rsIdx) {
+    reservationStations[rsIdx] = ReservationStation{};
 }
 
 int main() {
