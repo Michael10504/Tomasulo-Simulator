@@ -7,69 +7,114 @@ using namespace std;
 
 constexpr int REG_COUNT = 8;
 constexpr int MEM_WORDS = 1 << 16;
-constexpr int ROB_SIZE  = 8;
+constexpr int ROB_SIZE = 8;
 
-enum class Op {LOAD, STORE, BEQ, CALL, RET, ADD, SUB, NOR, MUL};
-enum class FU {LOAD, STORE, BEQ, CALL_RET, ADD_SUB, NOR, MUL};
+enum class Op // Supported Operations
+{
+    LOAD,
+    STORE,
+    BEQ,
+    CALL,
+    RET,
+    ADD,
+    SUB,
+    NOR,
+    MUL
+};
+enum class FU
+{
+    LOAD,
+    STORE,
+    BEQ,
+    CALL_RET,
+    ADD_SUB,
+    NOR,
+    MUL
+};
 
-struct FUConfig {
+struct FUConfig
+{
     int numRS;
-    int execCycles;   // for LOAD/STORE: address calc only
-    int memCycles;    // LOAD: read at execute; STORE: write at commit
+    int execCycles; // for LOAD/STORE: address calc only
+    int memCycles;  // LOAD: read at execute; STORE: write at commit
 };
 
 // order matches enum FU
 const array<FUConfig, 7> CONFIG = {{
-    {2, 2, 2},  // LOAD
-    {1, 2, 2},  // STORE
-    {2, 1, 0},  // BEQ
-    {1, 1, 0},  // CALL/RET
-    {2, 2, 0},  // ADD/SUB
-    {1, 1, 0},  // NOR
-    {1, 12, 0}  // MUL
+    {2, 2, 2}, // LOAD
+    {1, 2, 2}, // STORE
+    {2, 1, 0}, // BEQ
+    {1, 1, 0}, // CALL/RET
+    {2, 2, 0}, // ADD/SUB
+    {1, 1, 0}, // NOR
+    {1, 12, 0} // MUL
 }};
 
+struct Instruction
+{
+    Op op;
+    int rA = 0, rB = 0, rC = 0;
+    int16_t imm = 0; // For LW/SW
+    int issue = -1, execStart = -1, execEnd = -1, write = -1, commit = -1;
+};
 
-struct Memory{
+struct ReservationStation
+{
+    bool busy = false;
+    Op op;
+    uint16_t Vj = 0, Vk = 0; // operand values
+    int Qj = -1, Qk = -1;    // ROB tag producing the operand; -1 = ready
+    int dest = -1;           // ROB index that receives the result
+    int16_t imm = 0;         // load/store offset, BEQ offset, CALL label
+    uint16_t A = 0;          // effective address for LW/SW
+    uint16_t pc = 0;         // this instruction's PC
+    int cyclesLeft = 0;
+    bool executing = false, done = false;
+};
+
+struct Memory
+{
     vector<int16_t> Mem;
 
     void populate_mem();
     void load_data_into_mem(int16_t address, int16_t data);
 };
 
-struct RegFile{
+struct RegFile
+{
     vector<int16_t> reg;
 };
 
-struct ROBEntry{
-    bool taken = false;
+struct ROBEntry
+{
+    bool ready = false, busy = false;
+    Op op;
+    int dest = -1;      // register index for R-Type
+    uint16_t addr = 0;  // store address
+    uint16_t result;    // result or store data
+    bool taken = false; // Branch outcome
     uint16_t target = 0;
+    int instrIdx = -1; // linking back to timing table
 };
 
-struct ReservationStation {
-    int Qj = -1;
-    int Qk = -1;
-    uint16_t Vj = 0;
-    uint16_t Vk = 0;
-    bool busy = false;
-    int dest = -1;
-    int16_t imm = 0;
-    uint16_t pc = 0;
-};
+class Simulator
+{
+    vector<Instruction> program;
+    vector<Instruction> timingHistory; // To track the timing history of each instruction
+    uint16_t startAddress = 0;
+    uint16_t pc = 0; // we start at address zero for pc
+    vector<ReservationStation> RS;
+    array<ROBEntry, ROB_SIZE> ROB{};
+    int cycle = 0; // program starts at cycle 0
 
-class Simulator {
-
-
-    public:
+public:
     // ================= SETUP, I/O, REPORTING =================
     // TODO [Member 1]
-    Simulator(const array<FUConfig, 7>& config = CONFIG);
-    // TODO [Member 1]
-    void setStartAddress(uint16_t addr);
+    Simulator(const array<FUConfig, 7> &config = CONFIG);
+    void setStartAddress(uint16_t addr); // addr will be provided by the user
     // TODO [Member 1]: validates ranges (5-bit load/store offset, 7-bit call label)
-    bool parseInstruction(const string& line, Instruction& out);
-    // TODO [Member 1]
-    void addInstruction(const Instruction& inst);
+    bool parseInstruction(const string &line, Instruction &out);
+    void addInstruction(const Instruction &inst); // adds the instruction to the program
     // TODO [Member 1]
     void loadData(uint16_t addr, uint16_t value);
     // TODO [Member 1]: loops step() until the program drains
@@ -86,9 +131,6 @@ class Simulator {
     double getMispredictionRate() const;
 
 private:
-    vector<ReservationStation> reservationStations;
-    array<ROBEntry, ROB_SIZE> ROB{};
-
     // ================= ISSUE + COMMIT + ROB =================
     // TODO [Member 1]: issues the instruction at pc if an RS and a ROB slot are free
     bool issue();
@@ -97,9 +139,9 @@ private:
     // TODO [Member 1]: returns the RS index, or -1 if none is free
     int findFreeRS(FU type) const;
     // TODO [Member 1]: reads the register status table, then the ROB, then the register file
-    void readOperand(int reg, uint16_t& value, int& tag) const;
+    void readOperand(int reg, uint16_t &value, int &tag) const;
     // TODO [Member 1]: returns the new ROB index
-    int allocateROB(const Instruction& inst, int instrIdx);
+    int allocateROB(const Instruction &inst, int instrIdx);
     // TODO [Member 1]
     bool robFull() const;
     // TODO [Member 1]
@@ -111,14 +153,14 @@ private:
     // TODO [Member 1]: retires the head entry; handles BEQ misprediction and RET/CALL redirect
     void commit();
     // TODO [Member 1]: multi-cycle store write to memory at commit
-    void commitStore(ROBEntry& entry);
+    void commitStore(ROBEntry &entry);
     // TODO [Member 1]: squashes all entries younger than the branch, clears RS and regStatus, redirects pc
     void flushPipeline(int branchRobIdx, uint16_t correctPC);
 
     // ================= EXECUTE + WRITE (CDB) =================
     // TODO [Member 2]: for each busy RS, starts or advances execution
     void execute();
-    bool operandsReady(const ReservationStation& station) const;
+    bool operandsReady(const ReservationStation &station) const;
     // TODO [Member 2]
     void advanceExecution(int rsIdx);
     uint16_t computeALU(Op op, uint16_t a, uint16_t b) const;
@@ -126,7 +168,7 @@ private:
     // TODO [Member 2]: a load may read memory only when all older stores have known addresses
     bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
     // TODO [Member 2]: if an older store matches the address, takes its value
-    bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t& value) const;
+    bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const;
     void resolveBranch(int rsIdx);
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
     void writeBack();
@@ -134,38 +176,113 @@ private:
     void freeRS(int rsIdx);
 };
 
+void Simulator::setStartAddress(uint16_t addr)
+{
+    startAddress = addr;
+    pc = addr;
+}
+
+void Simulator::addInstruction(const Instruction &inst)
+{
+    program.push_back(inst);
+}
+
+bool Simulator::issue()
+{
+    const uint16_t index = static_cast<uint16_t>(pc - startAddress); // compute the index of the instruction to be issued
+    if (index >= program.size())
+        return false;
+
+    const Instruction &inst = program[index];
+    const int rsIdx = findFreeRS(fuTypeOf(inst.op));
+    if (rsIdx == -1 || robFull()) // keep pc here so we can try again next cycle
+        return false;
+
+    const int instrIdx = static_cast<int>(timingHistory.size()); // index of the row we are about to add
+    timingHistory.push_back(inst);                               // each pass through a loop gets its own timing row
+    timingHistory.back().issue = cycle;                          // save the issue cycle in the copy
+
+    auto &station = RS[rsIdx];
+    station = ReservationStation{}; // clear the old operands, tags and execution flags
+    station.busy = true;            // reserve this station for the instruction
+    station.op = inst.op;
+    station.imm = inst.imm;
+    station.pc = pc; // save this instruction's address before advancing pc
+
+    int destReg = -1; // STORE, BEQ and RET do not write a register
+    switch (inst.op)
+    {
+    case Op::ADD:
+    case Op::SUB:
+    case Op::NOR:
+    case Op::MUL:
+        readOperand(inst.rB, station.Vj, station.Qj);
+        readOperand(inst.rC, station.Vk, station.Qk);
+        destReg = inst.rA;
+        break;
+    case Op::LOAD:
+        readOperand(inst.rB, station.Vj, station.Qj); // base address
+        destReg = inst.rA;
+        break;
+    case Op::STORE:
+        readOperand(inst.rB, station.Vj, station.Qj); // base address
+        readOperand(inst.rA, station.Vk, station.Qk); // data to store
+        break;
+    case Op::BEQ:
+        readOperand(inst.rA, station.Vj, station.Qj);
+        readOperand(inst.rB, station.Vk, station.Qk);
+        break;
+    case Op::CALL:
+        destReg = 1; // CALL saves the return address in R1
+        break;
+    case Op::RET:
+        readOperand(1, station.Vj, station.Qj); // return address from R1
+        break;
+    }
+
+    // read the sources first so an instruction like ADD R1, R1, R2 gets the previous R1
+    const int robIdx = allocateROB(inst, instrIdx);
+    ROB[robIdx].dest = (destReg == 0) ? -1 : destReg; // R0 always stays zero
+    station.dest = robIdx;                            // ROB entry that will get the result
+    pc = pc + 1;
+    return true;
+}
+
+uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const
+{
+    switch (op)
+    {
+    case Op::ADD:
+        return a + b;
+    case Op::SUB:
+        return a - b;
+    case Op::NOR:
+        return ~(a | b);
+    case Op::MUL:
+        return static_cast<uint32_t>(a) * static_cast<uint32_t>(b);
+    default:
+        throw invalid_argument("ADD, SUB, NOR, or MUL Only");
+    }
+}
+
+uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const
+{
+    return base + offset;
+}
+
 bool Simulator::operandsReady(const ReservationStation& station) const {
     return station.Qj == -1 && station.Qk == -1;
 }
 
-uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const {
-    switch (op) {
-        case Op::ADD:
-            return a + b;
-        case Op::SUB:
-            return a - b;
-        case Op::NOR:
-            return ~(a | b);
-        case Op::MUL:
-            return static_cast<uint32_t>(a) * static_cast<uint32_t>(b);
-        default:
-            throw invalid_argument("ADD, SUB, NOR, or MUL Only");
-    }
-}
-
-uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const {
-    return base + offset;
-}
-
 void Simulator::resolveBranch(int rsIdx) {
-    const ReservationStation& station = reservationStations[rsIdx];
+    const ReservationStation& station = RS[rsIdx];
     ROBEntry& entry = ROB[station.dest];
     entry.taken = (station.Vj == station.Vk) ? true : false;
     entry.target = station.pc + 1 + station.imm;
 }
 
 void Simulator::broadcast(int robIdx, uint16_t value) {
-    for (ReservationStation& station : reservationStations) {
+    for (ReservationStation& station : RS) {
         if (!station.busy) {
             continue;
         }
@@ -183,9 +300,9 @@ void Simulator::broadcast(int robIdx, uint16_t value) {
 }
 
 void Simulator::freeRS(int rsIdx) {
-    reservationStations[rsIdx] = ReservationStation{};
+    RS[rsIdx] = ReservationStation{};
 }
 
-int main() {
-
+int main()
+{
 }
