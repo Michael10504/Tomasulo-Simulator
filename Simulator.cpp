@@ -94,6 +94,7 @@ struct ROBEntry
     Op op;
     int dest = -1;      // register index for R-Type
     uint16_t addr = 0;  // store address
+    bool addressReady = false; //  true when store is ready
     uint16_t result;    // result or store data
     bool taken = false; // Branch outcome
     uint16_t target = 0;
@@ -107,7 +108,7 @@ class Simulator
     uint16_t startAddress = 0;
     uint16_t pc = 0; // we start at address zero for pc
     vector<ReservationStation> RS;
-    array<ROBEntry, ROB_SIZE> ROB;
+    array<ROBEntry, ROB_SIZE> ROB{};
     int cycle = 0; // program starts at cycle 0
 
 public:
@@ -160,9 +161,7 @@ private:
     void flushPipeline(int branchRobIdx, uint16_t correctPC);
 
     // ================= EXECUTE + WRITE (CDB) =================
-    // TODO [Member 2]: for each busy RS, starts or advances execution
     void execute();
-    // TODO [Member 2]: true when Qj and Qk are both -1
     bool operandsReady(const ReservationStation &station) const;
     // TODO [Member 2]
     void advanceExecution(int rsIdx);
@@ -170,15 +169,11 @@ private:
     uint16_t computeEffectiveAddress(uint16_t base, int16_t offset) const;
     // TODO [Member 2]: a load may read memory only when all older stores have known addresses
     bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
-    // TODO [Member 2]: if an older store matches the address, takes its value
     bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const;
-    // TODO [Member 2]: BEQ compare and target; fills taken and target in the ROB entry
     void resolveBranch(int rsIdx);
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
     void writeBack();
-    // TODO [Member 2]: CDB broadcast, updates Vj/Vk/Qj/Qk in every waiting RS
     void broadcast(int robIdx, uint16_t value);
-    // TODO [Member 2]
     void freeRS(int rsIdx);
 };
 
@@ -342,6 +337,73 @@ uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const
 uint16_t Simulator::computeEffectiveAddress(uint16_t base, int16_t offset) const
 {
     return base + offset;
+}
+
+void Simulator::execute()
+{
+    for (int rsIdx = 0; rsIdx < static_cast<int>(RS.size()); ++rsIdx)
+    {
+        const ReservationStation &station = RS[rsIdx];
+        if (!station.busy || station.done)
+            continue;
+
+        if (station.executing || operandsReady(station))
+            advanceExecution(rsIdx);
+    }
+}
+
+bool Simulator::operandsReady(const ReservationStation& station) const {
+    return station.Qj == -1 && station.Qk == -1;
+}
+
+bool Simulator::forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const
+{
+    int matchingStore = -1;
+    for (int robIdx = 0; robIdx < ROB_SIZE; ++robIdx)
+    {
+        const ROBEntry &entry = ROB[robIdx];
+        if (!entry.busy || entry.op != Op::STORE || !entry.addressReady ||
+            entry.addr != addr || !isOlder(robIdx, loadRobIdx))
+            continue;
+
+        if (matchingStore == -1 || isOlder(matchingStore, robIdx))
+            matchingStore = robIdx;
+    }
+
+    if (matchingStore == -1)
+        return false;
+
+    value = ROB[matchingStore].result;
+    return true;
+}
+
+void Simulator::resolveBranch(int rsIdx) {
+    const ReservationStation& station = RS[rsIdx];
+    ROBEntry& entry = ROB[station.dest];
+    entry.taken = (station.Vj == station.Vk) ? true : false;
+    entry.target = station.pc + 1 + station.imm;
+}
+
+void Simulator::broadcast(int robIdx, uint16_t value) {
+    for (ReservationStation& station : RS) {
+        if (!station.busy) {
+            continue;
+        }
+
+        if (station.Qj == robIdx) {
+            station.Vj = value;
+            station.Qj = -1;
+        }
+
+        if (station.Qk == robIdx) {
+            station.Vk = value;
+            station.Qk = -1;
+        }
+    }
+}
+
+void Simulator::freeRS(int rsIdx) {
+    RS[rsIdx] = ReservationStation{};
 }
 
 int main()
