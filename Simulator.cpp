@@ -76,6 +76,8 @@ struct ReservationStation
     uint16_t pc = 0;         // this instruction's PC
     int cyclesLeft = 0;
     bool executing = false, done = false;
+    bool addressComputed = false;
+    uint16_t result = 0;
 };
 
 struct Memory
@@ -113,6 +115,7 @@ class Simulator
     array<int16_t, REG_COUNT> regFile{}; // committed values for R0 through R7
     array<int, REG_COUNT> RegStatusTable = {-1, -1, -1, -1, -1, -1, -1, -1};
     int cycle = 0; // program starts at cycle 0
+    array<FUConfig, 7> fuConfig = CONFIG;
 
 public:
     // ================= SETUP, I/O, REPORTING =================
@@ -155,12 +158,10 @@ private:
     // ================= EXECUTE + WRITE (CDB) =================
     void execute();
     bool operandsReady(const ReservationStation &station) const;
-    // TODO [Member 2]
     void advanceExecution(int rsIdx);
     uint16_t computeALU(Op op, uint16_t a, uint16_t b) const;
     uint16_t computeEffectiveAddress(uint16_t base, int16_t offset) const;
-    // TODO [Member 2]: a load may read memory only when all older stores have known addresses
-    bool loadCanProceed(int loadRobIdx, uint16_t addr) const;
+    bool loadCanProceed(int loadRobIdx) const;
     bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const;
     void resolveBranch(int rsIdx);
     // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
@@ -550,6 +551,19 @@ void Simulator::execute()
 bool Simulator::operandsReady(const ReservationStation &station) const
 {
     return station.Qj == -1 && station.Qk == -1;
+}
+
+bool Simulator::loadCanProceed(int loadRobIdx) const
+{
+    for (int robIdx = 0; robIdx < ROB_SIZE; ++robIdx)
+    {
+        const ROBEntry &entry = ROB[robIdx];
+        if (entry.busy && entry.op == Op::STORE && !entry.addressReady &&
+            isOlder(robIdx, loadRobIdx))
+            return false;
+    }
+
+    return true;
 }
 
 bool Simulator::forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const
