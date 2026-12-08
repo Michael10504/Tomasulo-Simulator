@@ -1,8 +1,14 @@
 #include <iostream>
+#include <limits>
+#include <iomanip>
+#include <algorithm>
 #include <vector>
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <sstream>
+#include <string>
+#include <unordered_map>
 using namespace std;
 
 constexpr int REG_COUNT = 8;
@@ -21,7 +27,7 @@ enum class Op // Supported Operations
     NOR,
     MUL
 };
-enum class FU
+enum class FU // Functional Units
 {
     LOAD,
     STORE,
@@ -54,8 +60,9 @@ struct Instruction
 {
     Op op;
     int rA = 0, rB = 0, rC = 0;
-    int16_t imm = 0; // For LW/SW
+    int16_t imm = 0; // LOAD/STORE offset, BEQ offset, or CALL target
     int issue = -1, execStart = -1, execEnd = -1, write = -1, commit = -1;
+    bool branchTaken = false;
 };
 
 struct ReservationStation
@@ -78,24 +85,21 @@ struct Memory
 {
     vector<int16_t> Mem = vector<int16_t>(MEM_WORDS); // one word for each 16-bit address
 
-    void populate_mem();
-    void load_data_into_mem(int16_t address, int16_t data);
-};
-
-struct RegFile
-{
-    vector<int16_t> reg;
+    void load_data_into_mem(uint16_t address, int16_t data)
+    {
+        Mem[address] = data;
+    }
 };
 
 struct ROBEntry
 {
     bool ready = false, busy = false;
     Op op;
-    int dest = -1;      // register index for R-Type
-    uint16_t addr = 0;  // store address
+    int dest = -1;             // register index for R-Type
+    uint16_t addr = 0;         // store address
     bool addressReady = false; //  true when store is ready
-    uint16_t result;    // result or store data
-    bool taken = false; // Branch outcome
+    uint16_t result;           // result or store data
+    bool taken = false;        // Branch outcome
     uint16_t target = 0;
     int instrIdx = -1; // linking back to timing table
 };
@@ -107,59 +111,48 @@ class Simulator
     Memory memory;
     uint16_t startAddress = 0;
     uint16_t pc = 0; // we start at address zero for pc
+    array<FUConfig, 7> fuConfig;
     vector<ReservationStation> RS;
     array<ROBEntry, ROB_SIZE> ROB{};
+    int robHead = 0;                     // oldest entry awaiting commit when the ROB has entries
+    int robTail = 0;                     // slot for the next allocation when the ROB has space
+    array<int16_t, REG_COUNT> regFile{}; // committed values for R0 through R7
+    array<int, REG_COUNT> RegStatusTable;
     int cycle = 0; // program starts at cycle 0
-    array<FUConfig, 7> fuConfig = CONFIG;
 
 public:
     // ================= SETUP, I/O, REPORTING =================
-    // TODO [Member 1]
     Simulator(const array<FUConfig, 7> &config = CONFIG);
     void setStartAddress(uint16_t addr); // addr will be provided by the user
-    // TODO [Member 1]: validates ranges (5-bit load/store offset, 7-bit call label)
     bool parseInstruction(const string &line, Instruction &out);
     void addInstruction(const Instruction &inst); // adds the instruction to the program
-    // TODO [Member 1]
     void loadData(uint16_t addr, uint16_t value);
-    // TODO [Member 1]: loops step() until the program drains
     void run();
-    // TODO [Member 1]: advances one cycle, returns false when finished
     bool step();
-    // TODO [Member 1]
     void printTimingTable() const;
-    // TODO [Member 1]
     void printMetrics() const;
-    // TODO [Member 1]
     double getIPC() const;
-    // TODO [Member 1]
-    double getMispredictionRate() const;
+    double getMispredictionRate() const; // fraction of committed BEQs that were taken
 
 private:
+    bool isFinished() const;
+
     // ================= ISSUE + COMMIT + ROB =================
-    // TODO [Member 1]: issues the instruction at pc if an RS and a ROB slot are free
     bool issue();
-    // TODO [Member 1]
-    FU fuTypeOf(Op op) const;
-    // TODO [Member 1]: returns the RS index, or -1 if none is free
-    int findFreeRS(FU type) const;
-    // TODO [Member 1]: reads the register status table, then the ROB, then the register file
-    void readOperand(int reg, uint16_t &value, int &tag) const;
-    // TODO [Member 1]: returns the new ROB index
-    int allocateROB(const Instruction &inst, int instrIdx);
-    // TODO [Member 1]
-    bool robFull() const;
-    // TODO [Member 1]
-    bool robEmpty() const;
-    // TODO [Member 1]
+    FU fuTypeOf(Op op) const;                                   // Returns the type of the functional unit based on the operation
+    int findFreeRS(FU type) const;                              // returns the RS index, or -1 if none is free
+    void readOperand(int reg, uint16_t &value, int &tag) const; // reads the register status table, then the ROB, then the register file
+    int allocateROB(const Instruction &inst, int instrIdx);     // Returns the new ROB index.
+    bool robFull() const;                                       // Checks if the ROB is full
+    bool robEmpty() const;                                      // Checks if the ROB is empty
     int nextROBIdx(int idx) const;
-    // TODO [Member 1]: true if robA is older than robB (relative to head)
+    // True if robA is older than robB relative to the head.
     bool isOlder(int robA, int robB) const;
-    // TODO [Member 1]: retires the head entry; handles BEQ misprediction and RET/CALL redirect
+    // Retires the head entry and handles BEQ misprediction and RET/CALL redirects.
     void commit();
-    // TODO [Member 1]: multi-cycle store write to memory at commit
+    // Writes store data to memory over multiple cycles at commit.
     void commitStore(ROBEntry &entry);
-    // TODO [Member 1]: squashes all entries younger than the branch, clears RS and regStatus, redirects pc
+    // Squashes younger entries, clears their stations and register tags, and redirects pc.
     void flushPipeline(int branchRobIdx, uint16_t correctPC);
 
     // ================= EXECUTE + WRITE (CDB) =================
@@ -176,15 +169,210 @@ private:
     void freeRS(int rsIdx);
 };
 
+Simulator::Simulator(const array<FUConfig, 7> &config) : fuConfig(config) // Creates 10 reservation stations
+{
+    int stationCount = 0;
+    for (const FUConfig &unit : fuConfig)
+    {
+        if (unit.numRS < 0 || unit.numRS > numeric_limits<int>::max() - stationCount)
+            throw invalid_argument("Reservation station count is out of range");
+        stationCount += unit.numRS;
+    }
+    RS.resize(stationCount);
+    RegStatusTable.fill(-1);
+}
+
 void Simulator::setStartAddress(uint16_t addr)
 {
     startAddress = addr;
     pc = addr;
 }
 
+bool Simulator::parseInstruction(const string &line, Instruction &out)
+{
+    static const unordered_map<string, Op> operations = {
+        {"LOAD", Op::LOAD}, {"STORE", Op::STORE}, {"BEQ", Op::BEQ}, {"CALL", Op::CALL}, {"RET", Op::RET}, {"ADD", Op::ADD}, {"SUB", Op::SUB}, {"NOR", Op::NOR}, {"MUL", Op::MUL}}; // The set of accepted operations in the project description
+
+    istringstream iss(line);
+    string mnemonic; // to take the operation from the line
+    if (!(iss >> mnemonic))
+        return false;
+
+    const auto operation = operations.find(mnemonic);
+    if (operation == operations.end())
+        return false;
+
+    auto readRegister = [&](int &reg)
+    {
+        char prefix, digit;
+        if (!(iss >> prefix) || (prefix != 'R' && prefix != 'r') || !iss.get(digit))
+            return false;
+        if (digit < '0' || digit >= '0' + REG_COUNT)
+            return false;
+        reg = digit - '0';
+        return true;
+    };
+    auto consume = [&](char expected)
+    {
+        char actual;
+        return (iss >> actual) && actual == expected;
+    };
+
+    Instruction parsed{};
+    parsed.op = operation->second;
+    switch (parsed.op)
+    {
+    case Op::LOAD:
+    case Op::STORE:
+        if (!readRegister(parsed.rA) || !consume(',') || !(iss >> parsed.imm) ||
+            parsed.imm < -16 || parsed.imm > 15 || !consume('(') ||
+            !readRegister(parsed.rB) || !consume(')')) // Correct 5-bit immediate values and making sure the format is correct
+            return false;
+        break;
+    case Op::BEQ:
+        if (!readRegister(parsed.rA) || !consume(',') || !readRegister(parsed.rB) ||
+            !consume(',') || !(iss >> parsed.imm))
+            return false;
+        break;
+    case Op::CALL:
+        if (!(iss >> parsed.imm) || parsed.imm < -64 || parsed.imm > 63)
+            return false;
+        break;
+    case Op::RET:
+        break;
+    case Op::ADD:
+    case Op::SUB:
+    case Op::NOR:
+    case Op::MUL:
+        if (!readRegister(parsed.rA) || !consume(',') || !readRegister(parsed.rB) ||
+            !consume(',') || !readRegister(parsed.rC))
+            return false;
+        break;
+    }
+
+    if (!(iss >> ws).eof())
+        return false;
+    out = parsed;
+    return true;
+}
+
 void Simulator::addInstruction(const Instruction &inst)
 {
     program.push_back(inst);
+}
+
+void Simulator::loadData(uint16_t addr, uint16_t value)
+{
+    memory.load_data_into_mem(addr, static_cast<int16_t>(value));
+}
+
+void Simulator::run()
+{
+    while (step())
+    {
+        // keep stepping while there are instructions left to issue or commit
+    }
+}
+
+bool Simulator::isFinished() const
+{
+    const uint16_t index = static_cast<uint16_t>(pc - startAddress);
+    return index >= program.size() && robEmpty();
+}
+
+bool Simulator::step()
+{
+    if (isFinished())
+        return false; // an empty program takes zero cycles
+
+    ++cycle;
+    // work backwards so an instruction issued this cycle starts executing next cycle at the earliest
+    commit();
+    writeBack();
+    execute();
+    issue();
+
+    return !isFinished(); // the last commit counts as a cycle
+}
+
+void Simulator::printTimingTable() const
+{
+    static const array<const char *, 9> mnemonics = {
+        "LOAD", "STORE", "BEQ", "CALL", "RET", "ADD", "SUB", "NOR", "MUL"};
+    auto stage = [](int timestamp)
+    {
+        return timestamp < 0 ? string("-") : to_string(timestamp);
+    };
+
+    auto printRow = [](const string &instruction, const string &issue, const string &start,
+                       const string &end, const string &write, const string &commit)
+    {
+        ostringstream line;
+        line << left << setw(24) << instruction << setw(8) << issue << setw(14) << start
+             << setw(14) << end << setw(8) << write << commit << '\n';
+        cout << line.str();
+    };
+    printRow("Instruction", "Issue", "Exec start", "Exec end", "Write", "Commit");
+    for (const Instruction &inst : timingHistory)
+    {
+        ostringstream assembly;
+        assembly << mnemonics.at(static_cast<size_t>(inst.op));
+        switch (inst.op)
+        {
+        case Op::LOAD:
+        case Op::STORE:
+            assembly << " R" << inst.rA << ", " << inst.imm << "(R" << inst.rB << ')';
+            break;
+        case Op::BEQ:
+            assembly << " R" << inst.rA << ", R" << inst.rB << ", " << inst.imm;
+            break;
+        case Op::CALL:
+            assembly << ' ' << inst.imm;
+            break;
+        case Op::RET:
+            break;
+        case Op::ADD:
+        case Op::SUB:
+        case Op::NOR:
+        case Op::MUL:
+            assembly << " R" << inst.rA << ", R" << inst.rB << ", R" << inst.rC;
+            break;
+        }
+        printRow(assembly.str(), stage(inst.issue), stage(inst.execStart), stage(inst.execEnd),
+                 stage(inst.write), stage(inst.commit));
+    }
+}
+
+double Simulator::getIPC() const
+{
+    const auto committed = count_if(timingHistory.begin(), timingHistory.end(),
+                                    [](const Instruction &inst)
+                                    { return inst.commit >= 0; });
+    return cycle == 0 ? 0.0 : static_cast<double>(committed) / cycle;
+}
+
+double Simulator::getMispredictionRate() const
+{
+    size_t branches = 0, mispredictions = 0;
+    for (const Instruction &inst : timingHistory)
+    {
+        if (inst.op == Op::BEQ && inst.commit >= 0)
+        {
+            ++branches;
+            if (inst.branchTaken) // BEQ is always predicted not taken
+                ++mispredictions;
+        }
+    }
+    return (branches == 0) ? 0.0 : static_cast<double>(mispredictions) / branches;
+}
+
+void Simulator::printMetrics() const
+{
+    ostringstream report;
+    report << "Total execution time: " << cycle << " cycles\n"
+           << fixed << setprecision(2) << "IPC: " << getIPC() << '\n'
+           << "Branch misprediction percentage: " << 100.0 * getMispredictionRate() << "%\n";
+    cout << report.str();
 }
 
 bool Simulator::issue()
@@ -244,8 +432,117 @@ bool Simulator::issue()
     const int robIdx = allocateROB(inst, instrIdx);
     ROB[robIdx].dest = (destReg == 0) ? -1 : destReg; // R0 always stays zero
     station.dest = robIdx;                            // ROB entry that will get the result
+    if (destReg > 0)
+        RegStatusTable[destReg] = robIdx;
     pc = pc + 1;
     return true;
+}
+
+FU Simulator::fuTypeOf(Op op) const // return the type of the functional unit based on the operation
+{
+    switch (op)
+    {
+    case Op::LOAD:
+        return FU::LOAD;
+    case Op::STORE:
+        return FU::STORE;
+    case Op::BEQ:
+        return FU::BEQ;
+    case Op::CALL:
+    case Op::RET:
+        return FU::CALL_RET;
+    case Op::NOR:
+        return FU::NOR;
+    case Op::MUL:
+        return FU::MUL;
+    case Op::ADD:
+    case Op::SUB:
+        return FU::ADD_SUB;
+    }
+    throw std::invalid_argument("Unknown opcode"); // In case of unknown ops
+}
+
+int Simulator::findFreeRS(FU type) const
+{
+    // Each unit's stations occupy a contiguous range in FU order.
+    int first = 0; // index of the first station for the current unit type
+    for (size_t unit = 0; unit < fuConfig.size(); ++unit)
+    {
+        const int end = first + fuConfig[unit].numRS; // one past the last station for this type
+        if (static_cast<FU>(unit) == type)
+        {
+            // search only this type's stations and return the first free one
+            for (int i = first; i < end && i < static_cast<int>(RS.size()); ++i)
+            {
+                if (!RS[i].busy)
+                    return i;
+            }
+            break; // no free station of this type, so we can stop looking
+        }
+        first = end; // the next type's stations start here
+    }
+    return -1;
+}
+
+void Simulator::readOperand(int reg, uint16_t &value, int &tag) const
+{
+    const int producer = RegStatusTable[reg];
+    tag = -1;
+    if (producer == -1)
+        value = static_cast<uint16_t>(regFile[reg]);
+    else if (ROB[producer].ready)
+        value = ROB[producer].result;
+    else
+    {
+        value = 0;
+        tag = producer;
+    }
+}
+
+int Simulator::allocateROB(const Instruction &inst, int instrIdx)
+{
+    const int robIdx = robTail;
+    ROBEntry &entry = ROB[robIdx];
+    if (entry.busy)
+        throw logic_error("Cannot allocate an occupied ROB entry");
+
+    entry = ROBEntry{};
+    entry.busy = true;
+    entry.op = inst.op;
+    entry.instrIdx = instrIdx;
+    robTail = nextROBIdx(robIdx);
+    return robIdx;
+}
+
+int Simulator::nextROBIdx(int idx) const
+{
+    return (idx + 1) % ROB_SIZE;
+}
+
+bool Simulator::robFull() const
+{
+    bool full = true;
+    for (auto &robentry : ROB) // loop over all entries. If one of them is not busy, it is not full.
+    {
+        if (robentry.busy == false)
+        {
+            full = false;
+        }
+    }
+    return full;
+}
+
+bool Simulator::robEmpty() const
+{
+    bool empty = true;
+    for (auto &robentry : ROB) // loop over all entries. If one of them is busy, it is not empty.
+    {
+        if (robentry.busy == true)
+        {
+            empty = false;
+        }
+    }
+    return empty;
 }
 
 uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const
@@ -283,7 +580,8 @@ void Simulator::execute()
     }
 }
 
-bool Simulator::operandsReady(const ReservationStation& station) const {
+bool Simulator::operandsReady(const ReservationStation &station) const
+{
     return station.Qj == -1 && station.Qk == -1;
 }
 
@@ -390,10 +688,12 @@ bool Simulator::forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value)
     return true;
 }
 
-void Simulator::resolveBranch(int rsIdx) {
-    const ReservationStation& station = RS[rsIdx];
-    ROBEntry& entry = ROB[station.dest];
-    entry.taken = (station.Vj == station.Vk) ? true : false;
+void Simulator::resolveBranch(int rsIdx)
+{
+    const ReservationStation &station = RS[rsIdx];
+    ROBEntry &entry = ROB[station.dest];
+    entry.taken = station.Vj == station.Vk;
+    timingHistory[entry.instrIdx].branchTaken = entry.taken;
     entry.target = station.pc + 1 + station.imm;
 }
 
@@ -433,25 +733,31 @@ void Simulator::writeBack()
     freeRS(resultStation);
 }
 
-void Simulator::broadcast(int robIdx, uint16_t value) {
-    for (ReservationStation& station : RS) {
-        if (!station.busy) {
+void Simulator::broadcast(int robIdx, uint16_t value)
+{
+    for (ReservationStation &station : RS)
+    {
+        if (!station.busy)
+        {
             continue;
         }
 
-        if (station.Qj == robIdx) {
+        if (station.Qj == robIdx)
+        {
             station.Vj = value;
             station.Qj = -1;
         }
 
-        if (station.Qk == robIdx) {
+        if (station.Qk == robIdx)
+        {
             station.Vk = value;
             station.Qk = -1;
         }
     }
 }
 
-void Simulator::freeRS(int rsIdx) {
+void Simulator::freeRS(int rsIdx)
+{
     RS[rsIdx] = ReservationStation{};
 }
 
