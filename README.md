@@ -23,7 +23,7 @@ the simulation and prints the timing table and metrics.
 In file mode, omit the memory file to start with zeroed memory, or use `-` as
 the memory file to read address/value pairs from standard input. Addresses
 range from 0 to 65535. Values range from -32768 to 65535 and are stored as
-16-bit words. Input files accept blank lines and `#` comments. Use uppercase
+16-bit words. Console input files accept blank lines and comments starting with `#` or `;`. Use uppercase
 mnemonics. Define a label on its own line or before an instruction, as in
 `loop: SUB R2, R2, R3`. Label names are case-sensitive and can contain letters,
 digits and underscores, starting with a letter or underscore. `BEQ R2, R0, done`

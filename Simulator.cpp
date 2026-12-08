@@ -129,7 +129,7 @@ public:
     Simulator(const array<FUConfig, 7> &config = CONFIG);
     void setStartAddress(uint16_t addr); // addr will be provided by the user
     bool parseInstruction(const string &line, Instruction &out, string *targetLabel = nullptr);
-    void loadProgram(const string &fileName);
+    bool loadProgram(const string &fileName, string *diagnostic = nullptr);
     void loadProgram(istream &input, const string &source, bool interactive = false);
     void addInstruction(const Instruction &inst); // adds the instruction to the program
     void loadData(uint16_t addr, uint16_t value);
@@ -983,7 +983,7 @@ namespace
             if (interactive && line.find_first_not_of(" \t\r") == string::npos)
                 break;
             if (!source.empty()) // console files support comments; the JSON editor uses strict assembly
-                line = line.substr(0, line.find('#'));
+                line = line.substr(0, line.find_first_of("#;"));
             if (line.find_first_not_of(" \t\r") == string::npos)
                 continue;
             if (!readRecord(line, number))
@@ -995,12 +995,22 @@ namespace
     }
 }
 
-void Simulator::loadProgram(const string &fileName)
+bool Simulator::loadProgram(const string &fileName, string *diagnostic)
 {
-    ifstream file(fileName);
-    if (!file)
-        throw runtime_error("Cannot open program file: " + fileName);
-    loadProgram(file, fileName);
+    try
+    {
+        ifstream file(fileName);
+        if (!file)
+            throw runtime_error("Cannot open program file: " + fileName);
+        loadProgram(file, fileName);
+        return true;
+    }
+    catch (const runtime_error &error)
+    {
+        if (diagnostic)
+            *diagnostic = error.what();
+        return false;
+    }
 }
 
 void Simulator::loadProgram(istream &input, const string &source, bool interactive)
@@ -1042,6 +1052,8 @@ void Simulator::loadProgram(istream &input, const string &source, bool interacti
     });
     if (source.empty() && assembled.empty())
         throw runtime_error("Expected a PROGRAM section with at least one instruction");
+    if (!source.empty() && !interactive && assembled.size() == MEM_WORDS)
+        throw runtime_error(source + ": program fills all 65536 words and cannot exit by advancing the PC");
 
     // All labels are known now, including forward references and addresses that wrap past 65535.
     for (const Reference &ref : references)
@@ -1129,7 +1141,11 @@ int main(int argc, char **argv)
             simulator.loadProgram(cin, "program", true);
         }
         else
-            simulator.loadProgram(fileName);
+        {
+            string diagnostic;
+            if (!simulator.loadProgram(fileName, &diagnostic))
+                throw runtime_error(diagnostic);
+        }
 
         if (manual || argc == 4)
         {
