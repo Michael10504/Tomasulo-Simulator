@@ -70,11 +70,13 @@ struct ReservationStation
     uint16_t pc = 0;         // this instruction's PC
     int cyclesLeft = 0;
     bool executing = false, done = false;
+    bool addressComputed = false;
+    uint16_t result = 0;
 };
 
 struct Memory
 {
-    vector<int16_t> Mem;
+    vector<int16_t> Mem = vector<int16_t>(MEM_WORDS); // one word for each 16-bit address
 
     void populate_mem();
     void load_data_into_mem(int16_t address, int16_t data);
@@ -102,11 +104,13 @@ class Simulator
 {
     vector<Instruction> program;
     vector<Instruction> timingHistory; // To track the timing history of each instruction
+    Memory memory;
     uint16_t startAddress = 0;
     uint16_t pc = 0; // we start at address zero for pc
     vector<ReservationStation> RS;
     array<ROBEntry, ROB_SIZE> ROB{};
     int cycle = 0; // program starts at cycle 0
+    array<FUConfig, 7> fuConfig = CONFIG;
 
 public:
     // ================= SETUP, I/O, REPORTING =================
@@ -161,7 +165,6 @@ private:
     // ================= EXECUTE + WRITE (CDB) =================
     void execute();
     bool operandsReady(const ReservationStation &station) const;
-    // TODO [Member 2]
     void advanceExecution(int rsIdx);
     uint16_t computeALU(Op op, uint16_t a, uint16_t b) const;
     uint16_t computeEffectiveAddress(uint16_t base, int16_t offset) const;
