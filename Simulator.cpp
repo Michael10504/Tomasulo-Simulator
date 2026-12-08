@@ -587,6 +587,75 @@ bool Simulator::operandsReady(const ReservationStation &station) const
     return station.Qj == -1 && station.Qk == -1;
 }
 
+void Simulator::advanceExecution(int rsIdx)
+{
+    ReservationStation &station = RS[rsIdx];
+    ROBEntry &entry = ROB[station.dest];
+    Instruction &timing = timingHistory[entry.instrIdx];
+
+    if (!station.executing)
+    {
+        station.executing = true;
+        timing.execStart = cycle;
+        station.cyclesLeft = fuConfig[static_cast<int>(fuTypeOf(station.op))].execCycles;
+    }
+
+    // Start the load's data access after address calculation and store checks.
+    if (station.op == Op::LOAD && station.addressComputed && station.cyclesLeft == 0)
+    {
+        if (!loadCanProceed(station.dest))
+            return;
+
+        if (!forwardFromStore(station.dest, station.A, station.result))
+        {
+            station.result = static_cast<uint16_t>(memory.Mem[station.A]);
+            station.cyclesLeft = fuConfig[static_cast<int>(FU::LOAD)].memCycles;
+        }
+    }
+
+    if (station.cyclesLeft > 0)
+        --station.cyclesLeft;
+    if (station.cyclesLeft > 0)
+        return;
+
+    switch (station.op)
+    {
+    case Op::LOAD:
+        if (!station.addressComputed)
+        {
+            station.A = computeEffectiveAddress(station.Vj, station.imm);
+            station.addressComputed = true;
+            return;
+        }
+        break;
+    case Op::STORE:
+        entry.addr = computeEffectiveAddress(station.Vj, station.imm);
+        entry.result = station.Vk;
+        entry.addressReady = true;
+        break;
+    case Op::BEQ:
+        resolveBranch(rsIdx);
+        break;
+    case Op::CALL:
+        station.result = station.pc + 1;
+        entry.target = station.imm;
+        break;
+    case Op::RET:
+        entry.target = station.Vj;
+        break;
+    case Op::ADD:
+    case Op::SUB:
+    case Op::NOR:
+    case Op::MUL:
+        station.result = computeALU(station.op, station.Vj, station.Vk);
+        break;
+    }
+
+    station.executing = false;
+    station.done = true;
+    timing.execEnd = cycle;
+}
+
 bool Simulator::loadCanProceed(int loadRobIdx) const
 {
     for (int robIdx = 0; robIdx < ROB_SIZE; ++robIdx)
