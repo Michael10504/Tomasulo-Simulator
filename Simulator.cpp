@@ -2,6 +2,7 @@
 #include <limits>
 #include <iomanip>
 #include <algorithm>
+#include <fstream>
 #include <vector>
 #include <array>
 #include <cstdint>
@@ -126,6 +127,7 @@ public:
     Simulator(const array<FUConfig, 7> &config = CONFIG);
     void setStartAddress(uint16_t addr); // addr will be provided by the user
     bool parseInstruction(const string &line, Instruction &out);
+    bool loadProgram(const string &fileName);
     void addInstruction(const Instruction &inst); // adds the instruction to the program
     void loadData(uint16_t addr, uint16_t value);
     void run();
@@ -214,7 +216,6 @@ bool Simulator::parseInstruction(const string &line, Instruction &out)
         char actual;
         return (iss >> actual) && actual == expected;
     };
-
     Instruction parsed{};
     parsed.op = operation->second;
     switch (parsed.op)
@@ -250,6 +251,76 @@ bool Simulator::parseInstruction(const string &line, Instruction &out)
     if (!(iss >> ws).eof())
         return false;
     out = parsed;
+    return true;
+}
+
+static string trimAssembly(const string &text)
+{
+    const char *whitespace = " \t\r\n";
+    const size_t first = text.find_first_not_of(whitespace);
+    if (first == string::npos)
+        return {};
+    return text.substr(first, text.find_last_not_of(whitespace) - first + 1);
+}
+
+bool Simulator::loadProgram(const string &fileName)
+{
+    ifstream file(fileName);
+    if (!file)
+        return false;
+
+    vector<string> instructions;
+    unordered_map<string, uint16_t> labels;
+
+    // Pass 1: collect labels and instruction lines.
+    string line;
+    while (getline(file, line))
+    {
+        line = trimAssembly(line.substr(0, line.find_first_of("#;")));
+        const size_t colon = line.find(':');
+        if (colon != string::npos)
+        {
+            const string label = trimAssembly(line.substr(0, colon));
+            labels[label] = static_cast<uint16_t>(startAddress + instructions.size());
+            line = trimAssembly(line.substr(colon + 1));
+        }
+        if (!line.empty())
+            instructions.push_back(line);
+    }
+    if (file.bad() || instructions.size() >= MEM_WORDS)
+        return false;
+
+    // Pass 2: convert a label operand to a number, then parse the instruction.
+    vector<Instruction> parsedProgram;
+    for (string instruction : instructions)
+    {
+        const size_t mnemonicEnd = instruction.find_first_of(" \t\r\v\f");
+        const string mnemonic = instruction.substr(0, mnemonicEnd);
+        if (mnemonicEnd != string::npos && (mnemonic == "BEQ" || mnemonic == "CALL"))
+        {
+            const size_t targetStart = instruction.find_last_of(" ,\t\r\v\f") + 1;
+            const auto label = labels.find(instruction.substr(targetStart));
+            if (label != labels.end())
+            {
+                int value = label->second;
+                if (mnemonic == "BEQ")
+                {
+                    const int nextPC = startAddress + static_cast<int>(parsedProgram.size()) + 1;
+                    value = static_cast<uint16_t>(value - nextPC);
+                }
+                if (value >= MEM_WORDS / 2)
+                    value -= MEM_WORDS; // Interpret the 16-bit value as signed.
+                instruction.replace(targetStart, string::npos, to_string(value));
+            }
+        }
+
+        Instruction parsed{};
+        if (!parseInstruction(instruction, parsed))
+            return false;
+        parsedProgram.push_back(parsed);
+    }
+
+    program.swap(parsedProgram);
     return true;
 }
 
@@ -817,6 +888,47 @@ void Simulator::freeRS(int rsIdx)
     RS[rsIdx] = ReservationStation{};
 }
 
-int main()
+int main(int argc, char *argv[])
 {
+    if (argc > 3)
+    {
+        cerr << "Usage: " << argv[0] << " [assembly-file] [start-address]\n";
+        return 1;
+    }
+
+    int start = 0;
+    if (argc == 3)
+    {
+        istringstream address(argv[2]);
+        if (!(address >> start) || start < 0 || start >= MEM_WORDS || !(address >> ws).eof())
+        {
+            cerr << "Start address must be a decimal number from 0 to 65535.\n";
+            return 1;
+        }
+    }
+
+    string fileName;
+    if (argc >= 2)
+        fileName = argv[1];
+    else
+    {
+        cout << "Assembly file path: ";
+        if (!getline(cin, fileName) || fileName.empty())
+        {
+            cerr << "An assembly file path is required.\n";
+            return 1;
+        }
+    }
+
+    Simulator simulator;
+    simulator.setStartAddress(static_cast<uint16_t>(start));
+    if (!simulator.loadProgram(fileName))
+    {
+        cerr << "Could not load assembly file: " << fileName << '\n';
+        return 1;
+    }
+
+    simulator.run();
+    simulator.printTimingTable();
+    simulator.printMetrics();
 }
