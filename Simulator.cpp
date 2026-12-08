@@ -1,4 +1,5 @@
 #include <iostream>
+#include <limits>
 #include <iomanip>
 #include <algorithm>
 #include <vector>
@@ -108,15 +109,17 @@ class Simulator
     Memory memory;
     uint16_t startAddress = 0;
     uint16_t pc = 0; // we start at address zero for pc
+    array<FUConfig, 7> fuConfig;
     vector<ReservationStation> RS;
     array<ROBEntry, ROB_SIZE> ROB{};
+    int robHead = 0;                     // oldest entry awaiting commit when the ROB has entries
+    int robTail = 0;                     // slot for the next allocation when the ROB has space
     array<int16_t, REG_COUNT> regFile{}; // committed values for R0 through R7
-    array<int, REG_COUNT> RegStatusTable = {-1, -1, -1, -1, -1, -1, -1, -1};
+    array<int, REG_COUNT> RegStatusTable;
     int cycle = 0; // program starts at cycle 0
 
 public:
     // ================= SETUP, I/O, REPORTING =================
-    // TODO [Member 1]
     Simulator(const array<FUConfig, 7> &config = CONFIG);
     void setStartAddress(uint16_t addr); // addr will be provided by the user
     bool parseInstruction(const string &line, Instruction &out);
@@ -137,19 +140,17 @@ private:
     FU fuTypeOf(Op op) const;                                   // Returns the type of the functional unit based on the operation
     int findFreeRS(FU type) const;                              // returns the RS index, or -1 if none is free
     void readOperand(int reg, uint16_t &value, int &tag) const; // reads the register status table, then the ROB, then the register file
-    // TODO [Member 1]: returns the new ROB index
-    int allocateROB(const Instruction &inst, int instrIdx);
-    bool robFull() const;
-    bool robEmpty() const;
-    // TODO [Member 1]
-    int nextROBIdx(int idx) const;
-    // TODO [Member 1]: true if robA is older than robB (relative to head)
+    int allocateROB(const Instruction &inst, int instrIdx);     // Returns the new ROB index.
+    bool robFull() const; //Checks if the ROB is full
+    bool robEmpty() const; //Checks if the ROB is empty
+    int nextROBIdx(int idx) const; 
+    // True if robA is older than robB relative to the head.
     bool isOlder(int robA, int robB) const;
-    // TODO [Member 1]: retires the head entry; handles BEQ misprediction and RET/CALL redirect
+    // Retires the head entry and handles BEQ misprediction and RET/CALL redirects.
     void commit();
-    // TODO [Member 1]: multi-cycle store write to memory at commit
+    // Writes store data to memory over multiple cycles at commit.
     void commitStore(ROBEntry &entry);
-    // TODO [Member 1]: squashes all entries younger than the branch, clears RS and regStatus, redirects pc
+    // Squashes younger entries, clears their stations and register tags, and redirects pc.
     void flushPipeline(int branchRobIdx, uint16_t correctPC);
 
     // ================= EXECUTE + WRITE (CDB) =================
@@ -168,6 +169,19 @@ private:
     void broadcast(int robIdx, uint16_t value);
     void freeRS(int rsIdx);
 };
+
+Simulator::Simulator(const array<FUConfig, 7> &config) : fuConfig(config) // Creates 10 reservation stations
+{
+    int stationCount = 0;
+    for (const FUConfig &unit : fuConfig)
+    {
+        if (unit.numRS < 0 || unit.numRS > numeric_limits<int>::max() - stationCount)
+            throw invalid_argument("Reservation station count is out of range");
+        stationCount += unit.numRS;
+    }
+    RS.resize(stationCount);
+    RegStatusTable.fill(-1);
+}
 
 void Simulator::setStartAddress(uint16_t addr)
 {
@@ -451,12 +465,12 @@ FU Simulator::fuTypeOf(Op op) const // return the type of the functional unit ba
 
 int Simulator::findFreeRS(FU type) const
 {
-    // RS follows CONFIG order, so the two LOAD stations come before the STORE station
+    // Each unit's stations occupy a contiguous range in FU order.
     int first = 0; // index of the first station for the current unit type
-    for (size_t unit = 0; unit < CONFIG.size(); ++unit)
+    for (size_t unit = 0; unit < fuConfig.size(); ++unit)
     {
-        const int end = first + CONFIG[unit].numRS; // one past the last station for this type
-        if (static_cast<FU>(unit) == type)          // convert the CONFIG index to its FU type (0 is LOAD, 1 is STORE)
+        const int end = first + fuConfig[unit].numRS; // one past the last station for this type
+        if (static_cast<FU>(unit) == type)
         {
             // search only this type's stations and return the first free one
             for (int i = first; i < end && i < static_cast<int>(RS.size()); ++i)
@@ -484,6 +498,26 @@ void Simulator::readOperand(int reg, uint16_t &value, int &tag) const
         value = 0;
         tag = producer;
     }
+}
+
+int Simulator::allocateROB(const Instruction &inst, int instrIdx)
+{
+    const int robIdx = robTail;
+    ROBEntry &entry = ROB[robIdx];
+    if (entry.busy)
+        throw logic_error("Cannot allocate an occupied ROB entry");
+
+    entry = ROBEntry{};
+    entry.busy = true;
+    entry.op = inst.op;
+    entry.instrIdx = instrIdx;
+    robTail = nextROBIdx(robIdx);
+    return robIdx;
+}
+
+int Simulator::nextROBIdx(int idx) const
+{
+    return (idx + 1) % ROB_SIZE;
 }
 
 bool Simulator::robFull() const
