@@ -119,7 +119,6 @@ class Simulator
     array<int16_t, REG_COUNT> regFile{}; // committed values for R0 through R7
     array<int, REG_COUNT> RegStatusTable;
     int cycle = 0; // program starts at cycle 0
-    array<FUConfig, 7> fuConfig = CONFIG;
 
 public:
     // ================= SETUP, I/O, REPORTING =================
@@ -165,7 +164,6 @@ private:
     bool loadCanProceed(int loadRobIdx) const;
     bool forwardFromStore(int loadRobIdx, uint16_t addr, uint16_t &value) const;
     void resolveBranch(int rsIdx);
-    // TODO [Member 2]: picks finished RS entries, writes results into the ROB, calls broadcast()
     void writeBack();
     void broadcast(int robIdx, uint16_t value);
     void freeRS(int rsIdx);
@@ -697,6 +695,42 @@ void Simulator::resolveBranch(int rsIdx)
     entry.taken = station.Vj == station.Vk;
     timingHistory[entry.instrIdx].branchTaken = entry.taken;
     entry.target = station.pc + 1 + station.imm;
+}
+
+void Simulator::writeBack()
+{
+    int resultStation = -1;
+    for (int rsIdx = 0; rsIdx < static_cast<int>(RS.size()); ++rsIdx)
+    {
+        const ReservationStation &station = RS[rsIdx];
+        if (!station.busy || !station.done)
+            continue;
+
+        ROBEntry &entry = ROB[station.dest];
+        if (entry.dest > 0)
+        {
+            // Give the single CDB to the oldest finished register result.
+            if (resultStation == -1 || entry.instrIdx < ROB[RS[resultStation].dest].instrIdx)
+                resultStation = rsIdx;
+            continue;
+        }
+
+        // Stores and branches already saved their data during execution.
+        entry.ready = true;
+        timingHistory[entry.instrIdx].write = cycle;
+        freeRS(rsIdx);
+    }
+
+    if (resultStation == -1)
+        return;
+
+    const ReservationStation &station = RS[resultStation];
+    ROBEntry &entry = ROB[station.dest];
+    entry.result = station.result;
+    entry.ready = true;
+    timingHistory[entry.instrIdx].write = cycle;
+    broadcast(station.dest, entry.result);
+    freeRS(resultStation);
 }
 
 void Simulator::broadcast(int robIdx, uint16_t value)
