@@ -99,6 +99,7 @@ struct ROBEntry
     uint16_t addr = 0;         // store address
     bool addressReady = false; //  true when store is ready
     uint16_t result;           // result or store data
+    int storeCycles = 0;       // cycles spent writing the store to memory
     bool taken = false;        // Branch outcome
     uint16_t target = 0;
     int instrIdx = -1; // linking back to timing table
@@ -146,14 +147,10 @@ private:
     bool robFull() const;                                       // Checks if the ROB is full
     bool robEmpty() const;                                      // Checks if the ROB is empty
     int nextROBIdx(int idx) const;
-    // True if robA is older than robB relative to the head.
-    bool isOlder(int robA, int robB) const;
-    // Retires the head entry and handles BEQ misprediction and RET/CALL redirects.
-    void commit();
-    // Writes store data to memory over multiple cycles at commit.
-    void commitStore(ROBEntry &entry);
-    // Squashes younger entries, clears their stations and register tags, and redirects pc.
-    void flushPipeline(int branchRobIdx, uint16_t correctPC);
+    bool isOlder(int robA, int robB) const; // True if robA is older than robB relative to the head.
+    void commit(); // commit the oldest instruction when it is ready
+    bool commitStore(ROBEntry &entry); // return true when the store finishes writing to memory
+    void flushPipeline(int branchRobIdx, uint16_t correctPC); // clear younger instructions and restart at the target
 
     // ================= EXECUTE + WRITE (CDB) =================
     void execute();
@@ -517,6 +514,65 @@ int Simulator::allocateROB(const Instruction &inst, int instrIdx)
 int Simulator::nextROBIdx(int idx) const
 {
     return (idx + 1) % ROB_SIZE;
+}
+
+bool Simulator::isOlder(int robA, int robB) const
+{
+    const int distanceA = (robA - robHead + ROB_SIZE) % ROB_SIZE;
+    const int distanceB = (robB - robHead + ROB_SIZE) % ROB_SIZE;
+    return distanceA < distanceB;
+}
+
+void Simulator::commit()
+{
+    ROBEntry &entry = ROB[robHead];
+    if (!entry.busy || !entry.ready)
+        return;
+
+    if (entry.op == Op::STORE && !commitStore(entry))
+        return; // keep the store at the head until the memory write finishes
+
+    if (entry.dest > 0)
+    {
+        regFile[entry.dest] = static_cast<int16_t>(entry.result);
+        if (RegStatusTable[entry.dest] == robHead) // a younger instruction may also write this register
+            RegStatusTable[entry.dest] = -1;
+    }
+
+    if ((entry.op == Op::BEQ && entry.taken) || entry.op == Op::CALL || entry.op == Op::RET)
+        flushPipeline(robHead, entry.target);
+
+    timingHistory[entry.instrIdx].commit = cycle;
+    entry = ROBEntry{};
+    robHead = nextROBIdx(robHead);
+}
+
+bool Simulator::commitStore(ROBEntry &entry)
+{
+    ++entry.storeCycles;
+    if (entry.storeCycles < fuConfig[static_cast<int>(FU::STORE)].memCycles)
+        return false;
+
+    memory.load_data_into_mem(entry.addr, static_cast<int16_t>(entry.result));
+    return true;
+}
+
+void Simulator::flushPipeline(int branchRobIdx, uint16_t correctPC)
+{
+    for (int rsIdx = 0; rsIdx < static_cast<int>(RS.size()); ++rsIdx)
+    {
+        if (RS[rsIdx].busy && isOlder(branchRobIdx, RS[rsIdx].dest))
+            freeRS(rsIdx);
+    }
+
+    const int firstYounger = nextROBIdx(branchRobIdx);
+    for (int idx = firstYounger; idx != robTail; idx = nextROBIdx(idx))
+        ROB[idx] = ROBEntry{};
+
+    // The branch is committing, so every pending register tag can be cleared.
+    RegStatusTable.fill(-1);
+    robTail = firstYounger;
+    pc = correctPC;
 }
 
 bool Simulator::robFull() const
