@@ -26,7 +26,7 @@ enum class Op // Supported Operations
     NOR,
     MUL
 };
-enum class FU
+enum class FU // Functional Units
 {
     LOAD,
     STORE,
@@ -82,16 +82,10 @@ struct Memory
 {
     vector<int16_t> Mem = vector<int16_t>(MEM_WORDS); // one word for each 16-bit address
 
-    void populate_mem();
     void load_data_into_mem(uint16_t address, int16_t data)
     {
         Mem[address] = data;
     }
-};
-
-struct RegFile
-{
-    vector<int16_t> reg;
 };
 
 struct ROBEntry
@@ -116,6 +110,8 @@ class Simulator
     uint16_t pc = 0; // we start at address zero for pc
     vector<ReservationStation> RS;
     array<ROBEntry, ROB_SIZE> ROB{};
+    array<int16_t, REG_COUNT> regFile{}; // committed values for R0 through R7
+    array<int, REG_COUNT> RegStatusTable = {-1, -1, -1, -1, -1, -1, -1, -1};
     int cycle = 0; // program starts at cycle 0
 
 public:
@@ -138,17 +134,12 @@ private:
 
     // ================= ISSUE + COMMIT + ROB =================
     bool issue();
-    // TODO [Member 1]
-    FU fuTypeOf(Op op) const;
-    // TODO [Member 1]: returns the RS index, or -1 if none is free
-    int findFreeRS(FU type) const;
-    // TODO [Member 1]: reads the register status table, then the ROB, then the register file
-    void readOperand(int reg, uint16_t &value, int &tag) const;
+    FU fuTypeOf(Op op) const;                                   // Returns the type of the functional unit based on the operation
+    int findFreeRS(FU type) const;                              // returns the RS index, or -1 if none is free
+    void readOperand(int reg, uint16_t &value, int &tag) const; // reads the register status table, then the ROB, then the register file
     // TODO [Member 1]: returns the new ROB index
     int allocateROB(const Instruction &inst, int instrIdx);
-    // TODO [Member 1]
     bool robFull() const;
-    // TODO [Member 1]
     bool robEmpty() const;
     // TODO [Member 1]
     int nextROBIdx(int idx) const;
@@ -428,8 +419,97 @@ bool Simulator::issue()
     const int robIdx = allocateROB(inst, instrIdx);
     ROB[robIdx].dest = (destReg == 0) ? -1 : destReg; // R0 always stays zero
     station.dest = robIdx;                            // ROB entry that will get the result
+    if (destReg > 0)
+        RegStatusTable[destReg] = robIdx;
     pc = pc + 1;
     return true;
+}
+
+FU Simulator::fuTypeOf(Op op) const // return the type of the functional unit based on the operation
+{
+    switch (op)
+    {
+    case Op::LOAD:
+        return FU::LOAD;
+    case Op::STORE:
+        return FU::STORE;
+    case Op::BEQ:
+        return FU::BEQ;
+    case Op::CALL:
+    case Op::RET:
+        return FU::CALL_RET;
+    case Op::NOR:
+        return FU::NOR;
+    case Op::MUL:
+        return FU::MUL;
+    case Op::ADD:
+    case Op::SUB:
+        return FU::ADD_SUB;
+    }
+    throw std::invalid_argument("Unknown opcode"); // In case of unknown ops
+}
+
+int Simulator::findFreeRS(FU type) const
+{
+    // RS follows CONFIG order, so the two LOAD stations come before the STORE station
+    int first = 0; // index of the first station for the current unit type
+    for (size_t unit = 0; unit < CONFIG.size(); ++unit)
+    {
+        const int end = first + CONFIG[unit].numRS; // one past the last station for this type
+        if (static_cast<FU>(unit) == type)          // convert the CONFIG index to its FU type (0 is LOAD, 1 is STORE)
+        {
+            // search only this type's stations and return the first free one
+            for (int i = first; i < end && i < static_cast<int>(RS.size()); ++i)
+            {
+                if (!RS[i].busy)
+                    return i;
+            }
+            break; // no free station of this type, so we can stop looking
+        }
+        first = end; // the next type's stations start here
+    }
+    return -1;
+}
+
+void Simulator::readOperand(int reg, uint16_t &value, int &tag) const
+{
+    const int producer = RegStatusTable[reg];
+    tag = -1;
+    if (producer == -1)
+        value = static_cast<uint16_t>(regFile[reg]);
+    else if (ROB[producer].ready)
+        value = ROB[producer].result;
+    else
+    {
+        value = 0;
+        tag = producer;
+    }
+}
+
+bool Simulator::robFull() const
+{
+    bool full = true;
+    for (auto &robentry : ROB) // loop over all entries. If one of them is not busy, it is not full.
+    {
+        if (robentry.busy == false)
+        {
+            full = false;
+        }
+    }
+    return full;
+}
+
+bool Simulator::robEmpty() const
+{
+    bool empty = true;
+    for (auto &robentry : ROB) // loop over all entries. If one of them is busy, it is not empty.
+    {
+        if (robentry.busy == true)
+        {
+            empty = false;
+        }
+    }
+    return empty;
 }
 
 uint16_t Simulator::computeALU(Op op, uint16_t a, uint16_t b) const
