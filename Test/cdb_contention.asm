@@ -1,0 +1,3 @@
+ADD R1, R0, R0
+NOR R2, R0, R0
+SUB R3, R1, R2

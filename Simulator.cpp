@@ -1,14 +1,17 @@
 #include <iostream>
+#include <fstream>
 #include <limits>
 #include <iomanip>
 #include <algorithm>
 #include <vector>
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <stdexcept>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 using namespace std;
 
 constexpr int REG_COUNT = 8;
@@ -125,18 +128,28 @@ public:
     // ================= SETUP, I/O, REPORTING =================
     Simulator(const array<FUConfig, 7> &config = CONFIG);
     void setStartAddress(uint16_t addr); // addr will be provided by the user
-    bool parseInstruction(const string &line, Instruction &out);
+    bool parseInstruction(const string &line, Instruction &out, string *targetLabel = nullptr);
+    void loadProgram(const string &fileName);
+    void loadProgram(istream &input, const string &source, bool interactive = false);
     void addInstruction(const Instruction &inst); // adds the instruction to the program
     void loadData(uint16_t addr, uint16_t value);
-    void run();
+    void run(int cycleLimit = 0);
     bool step();
     void printTimingTable() const;
     void printMetrics() const;
+    void printJson() const;
     double getIPC() const;
     double getMispredictionRate() const; // fraction of committed BEQs that were taken
 
 private:
     bool isFinished() const;
+    size_t committedCount() const;
+    struct BranchCounts
+    {
+        size_t branches = 0, mispredictions = 0;
+        double rate() const { return branches ? static_cast<double>(mispredictions) / branches : 0.0; }
+    };
+    BranchCounts countBranches() const;
 
     // ================= ISSUE + COMMIT + ROB =================
     bool issue();
@@ -147,9 +160,9 @@ private:
     bool robFull() const;                                       // Checks if the ROB is full
     bool robEmpty() const;                                      // Checks if the ROB is empty
     int nextROBIdx(int idx) const;
-    bool isOlder(int robA, int robB) const; // True if robA is older than robB relative to the head.
-    void commit(); // commit the oldest instruction when it is ready
-    bool commitStore(ROBEntry &entry); // return true when the store finishes writing to memory
+    bool isOlder(int robA, int robB) const;                   // True if robA is older than robB relative to the head.
+    void commit();                                            // commit the oldest instruction when it is ready
+    bool commitStore(ROBEntry &entry);                        // return true when the store finishes writing to memory
     void flushPipeline(int branchRobIdx, uint16_t correctPC); // clear younger instructions and restart at the target
 
     // ================= EXECUTE + WRITE (CDB) =================
@@ -185,7 +198,19 @@ void Simulator::setStartAddress(uint16_t addr)
     pc = addr;
 }
 
-bool Simulator::parseInstruction(const string &line, Instruction &out)
+namespace
+{
+    const string labelStart = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    const string labelChars = labelStart + "0123456789";
+
+    bool isLabel(const string &name)
+    {
+        return !name.empty() && labelStart.find(name.front()) != string::npos &&
+               name.find_first_not_of(labelChars) == string::npos;
+    }
+}
+
+bool Simulator::parseInstruction(const string &line, Instruction &out, string *targetLabel)
 {
     static const unordered_map<string, Op> operations = {
         {"LOAD", Op::LOAD}, {"STORE", Op::STORE}, {"BEQ", Op::BEQ}, {"CALL", Op::CALL}, {"RET", Op::RET}, {"ADD", Op::ADD}, {"SUB", Op::SUB}, {"NOR", Op::NOR}, {"MUL", Op::MUL}}; // The set of accepted operations in the project description
@@ -217,6 +242,15 @@ bool Simulator::parseInstruction(const string &line, Instruction &out)
 
     Instruction parsed{};
     parsed.op = operation->second;
+    auto readTarget = [&]() -> bool
+    {
+        iss >> ws;
+        if (targetLabel && labelStart.find(static_cast<char>(iss.peek())) != string::npos)
+            return (iss >> *targetLabel) && isLabel(*targetLabel);
+        return static_cast<bool>(iss >> parsed.imm);
+    };
+    if (targetLabel)
+        targetLabel->clear();
     switch (parsed.op)
     {
     case Op::LOAD:
@@ -228,11 +262,11 @@ bool Simulator::parseInstruction(const string &line, Instruction &out)
         break;
     case Op::BEQ:
         if (!readRegister(parsed.rA) || !consume(',') || !readRegister(parsed.rB) ||
-            !consume(',') || !(iss >> parsed.imm))
+            !consume(',') || !readTarget())
             return false;
         break;
     case Op::CALL:
-        if (!(iss >> parsed.imm) || parsed.imm < -64 || parsed.imm > 63)
+        if (!readTarget() || parsed.imm < -64 || parsed.imm > 63)
             return false;
         break;
     case Op::RET:
@@ -263,11 +297,12 @@ void Simulator::loadData(uint16_t addr, uint16_t value)
     memory.load_data_into_mem(addr, static_cast<int16_t>(value));
 }
 
-void Simulator::run()
+void Simulator::run(int cycleLimit)
 {
     while (step())
     {
-        // keep stepping while there are instructions left to issue or commit
+        if (cycleLimit > 0 && cycle >= cycleLimit)
+            throw runtime_error("Exceeded " + to_string(cycleLimit) + " cycles (infinite loop?)");
     }
 }
 
@@ -292,10 +327,38 @@ bool Simulator::step()
     return !isFinished(); // the last commit counts as a cycle
 }
 
-void Simulator::printTimingTable() const
+static string formatInstruction(const Instruction &inst)
 {
     static const array<const char *, 9> mnemonics = {
         "LOAD", "STORE", "BEQ", "CALL", "RET", "ADD", "SUB", "NOR", "MUL"};
+    ostringstream assembly;
+    assembly << mnemonics.at(static_cast<size_t>(inst.op));
+    switch (inst.op)
+    {
+    case Op::LOAD:
+    case Op::STORE:
+        assembly << " R" << inst.rA << ", " << inst.imm << "(R" << inst.rB << ')';
+        break;
+    case Op::BEQ:
+        assembly << " R" << inst.rA << ", R" << inst.rB << ", " << inst.imm;
+        break;
+    case Op::CALL:
+        assembly << ' ' << inst.imm;
+        break;
+    case Op::RET:
+        break;
+    case Op::ADD:
+    case Op::SUB:
+    case Op::NOR:
+    case Op::MUL:
+        assembly << " R" << inst.rA << ", R" << inst.rB << ", R" << inst.rC;
+        break;
+    }
+    return assembly.str();
+}
+
+void Simulator::printTimingTable() const
+{
     auto stage = [](int timestamp)
     {
         return timestamp < 0 ? string("-") : to_string(timestamp);
@@ -312,55 +375,41 @@ void Simulator::printTimingTable() const
     printRow("Instruction", "Issue", "Exec start", "Exec end", "Write", "Commit");
     for (const Instruction &inst : timingHistory)
     {
-        ostringstream assembly;
-        assembly << mnemonics.at(static_cast<size_t>(inst.op));
-        switch (inst.op)
-        {
-        case Op::LOAD:
-        case Op::STORE:
-            assembly << " R" << inst.rA << ", " << inst.imm << "(R" << inst.rB << ')';
-            break;
-        case Op::BEQ:
-            assembly << " R" << inst.rA << ", R" << inst.rB << ", " << inst.imm;
-            break;
-        case Op::CALL:
-            assembly << ' ' << inst.imm;
-            break;
-        case Op::RET:
-            break;
-        case Op::ADD:
-        case Op::SUB:
-        case Op::NOR:
-        case Op::MUL:
-            assembly << " R" << inst.rA << ", R" << inst.rB << ", R" << inst.rC;
-            break;
-        }
-        printRow(assembly.str(), stage(inst.issue), stage(inst.execStart), stage(inst.execEnd),
+        printRow(formatInstruction(inst), stage(inst.issue), stage(inst.execStart), stage(inst.execEnd),
                  stage(inst.write), stage(inst.commit));
     }
 }
 
-double Simulator::getIPC() const
+size_t Simulator::committedCount() const
 {
-    const auto committed = count_if(timingHistory.begin(), timingHistory.end(),
-                                    [](const Instruction &inst)
-                                    { return inst.commit >= 0; });
-    return cycle == 0 ? 0.0 : static_cast<double>(committed) / cycle;
+    return count_if(timingHistory.begin(), timingHistory.end(),
+                    [](const Instruction &inst)
+                    { return inst.commit >= 0; });
 }
 
-double Simulator::getMispredictionRate() const
+double Simulator::getIPC() const
 {
-    size_t branches = 0, mispredictions = 0;
+    return cycle == 0 ? 0.0 : static_cast<double>(committedCount()) / cycle;
+}
+
+Simulator::BranchCounts Simulator::countBranches() const
+{
+    BranchCounts counts;
     for (const Instruction &inst : timingHistory)
     {
         if (inst.op == Op::BEQ && inst.commit >= 0)
         {
-            ++branches;
+            ++counts.branches;
             if (inst.branchTaken) // BEQ is always predicted not taken
-                ++mispredictions;
+                ++counts.mispredictions;
         }
     }
-    return (branches == 0) ? 0.0 : static_cast<double>(mispredictions) / branches;
+    return counts;
+}
+
+double Simulator::getMispredictionRate() const
+{
+    return countBranches().rate();
 }
 
 void Simulator::printMetrics() const
@@ -370,6 +419,31 @@ void Simulator::printMetrics() const
            << fixed << setprecision(2) << "IPC: " << getIPC() << '\n'
            << "Branch misprediction percentage: " << 100.0 * getMispredictionRate() << "%\n";
     cout << report.str();
+}
+
+void Simulator::printJson() const
+{
+    auto stage = [](int timestamp)
+    { return timestamp < 0 ? string("null") : to_string(timestamp); };
+    cout << "{\"ok\":true,\"timing\":[";
+    size_t committed = 0;
+    for (const Instruction &inst : timingHistory)
+    {
+        if (inst.commit < 0)
+            continue;
+        if (committed)
+            cout << ',';
+        // formatInstruction emits only ISA tokens, punctuation and decimal integers.
+        cout << "{\"idx\":" << ++committed << ",\"text\":\"" << formatInstruction(inst)
+             << "\",\"issue\":" << stage(inst.issue) << ",\"execStart\":" << stage(inst.execStart)
+             << ",\"execEnd\":" << stage(inst.execEnd) << ",\"write\":" << stage(inst.write)
+             << ",\"commit\":" << stage(inst.commit) << '}';
+    }
+    const BranchCounts counts = countBranches();
+    cout << "],\"totalCycles\":" << cycle << ",\"committed\":" << committed
+         << setprecision(numeric_limits<double>::max_digits10) << ",\"ipc\":" << getIPC()
+         << ",\"branches\":" << counts.branches << ",\"mispredictions\":" << counts.mispredictions
+         << ",\"mispredictionPct\":" << 100.0 * counts.rate() << "}\n";
 }
 
 bool Simulator::issue()
@@ -817,6 +891,279 @@ void Simulator::freeRS(int rsIdx)
     RS[rsIdx] = ReservationStation{};
 }
 
-int main()
+namespace
 {
+    bool decimalInRange(const string &text, int minimum, int maximum, int &value)
+    {
+        istringstream input(text);
+        return (input >> value) && (input >> ws).eof() && value >= minimum && value <= maximum;
+    }
+
+    bool bridgeNumber(const string &text, int minimum, int maximum, int &value)
+    {
+        if (text.empty())
+            return false;
+        const size_t prefix = (text.front() == '-' || text.front() == '+') ? 1 : 0;
+        if (text.compare(prefix, 2, "0x") != 0 && text.compare(prefix, 2, "0X") != 0)
+            return decimalInRange(text, minimum, maximum, value);
+        unsigned magnitude;
+        const char *end = text.data() + text.size();
+        const auto parsed = from_chars(text.data() + prefix + 2, end, magnitude, 16);
+        if (parsed.ec != errc{} || parsed.ptr != end || magnitude > 65535)
+            return false;
+        value = static_cast<int>(magnitude);
+        if (text.front() == '-')
+            value = -value;
+        return value >= minimum && value <= maximum;
+    }
+
+    string linePrefix(const string &source, size_t number)
+    {
+        return (source.empty() ? "Line " : source + ", line ") + to_string(number) + ": ";
+    }
+
+    string trim(const string &text)
+    {
+        const auto first = text.find_first_not_of(" \t\r");
+        return first == string::npos ? "" : text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+    }
+
+    void runJson(const char *filename)
+    {
+        ifstream input(filename);
+        if (!input)
+            throw runtime_error("Cannot open simulation input file");
+        Simulator simulator;
+        bool started = false;
+        string line;
+        while (getline(input, line))
+        {
+            istringstream record(line);
+            string directive, a, b, extra;
+            if (record >> directive)
+            {
+                int address, value;
+                if (!started)
+                {
+                    if (directive != "START" || !(record >> a) || (record >> extra) ||
+                        !bridgeNumber(a, 0, MEM_WORDS - 1, address))
+                        throw runtime_error("Expected START followed by an address in 0..65535");
+                    simulator.setStartAddress(static_cast<uint16_t>(address));
+                    started = true;
+                }
+                else if (directive == "DATA")
+                {
+                    if (!(record >> a >> b) || (record >> extra) ||
+                        !bridgeNumber(a, 0, MEM_WORDS - 1, address) || !bridgeNumber(b, -32768, 65535, value))
+                        throw runtime_error("Expected DATA with an address in 0..65535 and a value in -32768..65535");
+                    simulator.loadData(static_cast<uint16_t>(address), static_cast<uint16_t>(value));
+                }
+                else if (directive == "PROGRAM" && !(record >> extra))
+                {
+                    simulator.loadProgram(input, "");
+                    simulator.run(100000);
+                    simulator.printJson();
+                    return;
+                }
+                else
+                    throw runtime_error("Expected DATA or PROGRAM");
+            }
+        }
+        if (input.bad())
+            throw runtime_error("Could not read simulation input");
+        throw runtime_error("Expected a PROGRAM section with at least one instruction");
+    }
+
+    template <typename ReadRecord>
+    void readRecords(istream &input, const string &source, bool interactive, ReadRecord readRecord)
+    {
+        string line;
+        for (size_t number = 1; getline(input, line); ++number)
+        {
+            if (interactive && line.find_first_not_of(" \t\r") == string::npos)
+                break;
+            if (!source.empty()) // console files support comments; the JSON editor uses strict assembly
+                line = line.substr(0, line.find('#'));
+            if (line.find_first_not_of(" \t\r") == string::npos)
+                continue;
+            if (!readRecord(line, number))
+                throw runtime_error(linePrefix(source, number) +
+                                    (source.empty() ? "Invalid instruction or operands" : "invalid input: " + line));
+        }
+        if (input.bad())
+            throw runtime_error("Could not read " + (source.empty() ? "program" : source));
+    }
+}
+
+void Simulator::loadProgram(const string &fileName)
+{
+    ifstream file(fileName);
+    if (!file)
+        throw runtime_error("Cannot open program file: " + fileName);
+    loadProgram(file, fileName);
+}
+
+void Simulator::loadProgram(istream &input, const string &source, bool interactive)
+{
+    struct Reference
+    {
+        size_t index, line;
+        string name;
+    };
+    vector<Instruction> assembled;
+    unordered_map<string, uint16_t> labels;
+    vector<Reference> references;
+
+    readRecords(input, source, interactive, [&](string line, size_t number)
+    {
+        const auto colon = line.find(':');
+        if (colon != string::npos)
+        {
+            const string name = trim(line.substr(0, colon));
+            if (!isLabel(name))
+                throw runtime_error(linePrefix(source, number) + "Invalid label name");
+            const auto address = static_cast<uint16_t>(startAddress + assembled.size());
+            if (!labels.emplace(name, address).second)
+                throw runtime_error(linePrefix(source, number) + "Duplicate label: " + name);
+            line = trim(line.substr(colon + 1));
+            if (line.empty())
+                return true;
+        }
+        if (assembled.size() == MEM_WORDS)
+            throw runtime_error(linePrefix(source, number) + "Program exceeds the 65536-word address space");
+        Instruction inst{};
+        string target;
+        if (!parseInstruction(line, inst, &target))
+            return false;
+        if (!target.empty())
+            references.push_back({assembled.size(), number, target});
+        assembled.push_back(inst);
+        return true;
+    });
+    if (source.empty() && assembled.empty())
+        throw runtime_error("Expected a PROGRAM section with at least one instruction");
+
+    // All labels are known now, including forward references and addresses that wrap past 65535.
+    for (const Reference &ref : references)
+    {
+        const auto target = labels.find(ref.name);
+        if (target == labels.end())
+            throw runtime_error(linePrefix(source, ref.line) + "Undefined label: " + ref.name);
+        Instruction &inst = assembled[ref.index];
+        uint16_t bits = target->second;
+        if (inst.op == Op::BEQ)
+            bits = static_cast<uint16_t>(bits - (startAddress + static_cast<int>(ref.index) + 1));
+        const int immediate = bits >= MEM_WORDS / 2 ? static_cast<int>(bits) - MEM_WORDS : bits;
+        if (inst.op == Op::CALL && (immediate < -64 || immediate > 63))
+            throw runtime_error(linePrefix(source, ref.line) + "CALL target " + ref.name +
+                                " is outside the signed 7-bit address range (-64..63)");
+        inst.imm = static_cast<int16_t>(immediate);
+    }
+    program = std::move(assembled);
+}
+
+int main(int argc, char **argv)
+{
+    const string usage = "Usage: simulator [program.asm [start_address [memory.data|-]]]\n"
+                         "       simulator --json input_file\n"
+                         "The start address defaults to 0. With no arguments, enter a file path\n"
+                         "or a decimal starting address for manual instruction and memory entry.\n";
+    if (argc >= 2 && string(argv[1]) == "--json")
+    {
+        try
+        {
+            if (argc != 3)
+                throw runtime_error("Expected --json followed by one input file");
+            runJson(argv[2]);
+        }
+        catch (const runtime_error &error)
+        {
+            // Bridge diagnostics are fixed, single-line messages with optional line numbers.
+            cout << "{\"ok\":false,\"error\":" << quoted(error.what()) << "}\n";
+        }
+        return 0;
+    }
+    if (argc == 2 && string(argv[1]) == "--help")
+    {
+        cout << usage;
+        return 0;
+    }
+    if (argc > 4)
+    {
+        cerr << usage;
+        return 1;
+    }
+
+    try
+    {
+        Simulator simulator;
+        string fileName;
+        string startText = argc >= 3 ? argv[2] : "0";
+        bool manual = false;
+        if (argc == 1)
+        {
+            cout << "Assembly file path (or starting address for manual entry):\n";
+            string answer;
+            getline(cin, answer);
+            answer = trim(answer);
+            if (answer.empty())
+                throw runtime_error("An assembly file path or starting address is required");
+            if (answer.find_first_not_of("+-0123456789") == string::npos)
+            {
+                manual = true;
+                startText = answer;
+            }
+            else
+                fileName = answer;
+        }
+        else
+            fileName = argv[1];
+        int start;
+        if (!decimalInRange(startText, 0, MEM_WORDS - 1, start))
+            throw runtime_error("Starting address must be a decimal integer in 0..65535");
+        simulator.setStartAddress(static_cast<uint16_t>(start));
+
+        if (manual)
+        {
+            cout << "Enter one instruction per line. Finish with a blank line.\n";
+            simulator.loadProgram(cin, "program", true);
+        }
+        else
+            simulator.loadProgram(fileName);
+
+        if (manual || argc == 4)
+        {
+            ifstream dataFile;
+            const bool useStdin = manual || string(argv[3]) == "-";
+            if (manual)
+                cout << "Enter one memory address and value per line. Finish with a blank line.\n";
+            else if (!useStdin)
+            {
+                dataFile.open(argv[3]);
+                if (!dataFile)
+                    throw runtime_error(string("Cannot open memory file: ") + argv[3]);
+            }
+            readRecords(useStdin ? cin : dataFile, useStdin ? "memory" : argv[3], manual,
+                        [&](const string &line, size_t)
+                        {
+                            istringstream record(line);
+                            string addressText, valueText, extra;
+                            int address, value;
+                            if (!(record >> addressText >> valueText) || (record >> extra) ||
+                                !decimalInRange(addressText, 0, MEM_WORDS - 1, address) ||
+                                !decimalInRange(valueText, -32768, 65535, value))
+                                return false;
+                            simulator.loadData(static_cast<uint16_t>(address), static_cast<uint16_t>(value));
+                            return true;
+                        });
+        }
+        simulator.run();
+        simulator.printTimingTable();
+        simulator.printMetrics();
+    }
+    catch (const exception &error)
+    {
+        cerr << error.what() << '\n';
+        return 1;
+    }
 }
