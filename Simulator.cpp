@@ -144,9 +144,9 @@ private:
     int findFreeRS(FU type) const;                              // returns the RS index, or -1 if none is free
     void readOperand(int reg, uint16_t &value, int &tag) const; // reads the register status table, then the ROB, then the register file
     int allocateROB(const Instruction &inst, int instrIdx);     // Returns the new ROB index.
-    bool robFull() const; //Checks if the ROB is full
-    bool robEmpty() const; //Checks if the ROB is empty
-    int nextROBIdx(int idx) const; 
+    bool robFull() const;                                       // Checks if the ROB is full
+    bool robEmpty() const;                                      // Checks if the ROB is empty
+    int nextROBIdx(int idx) const;
     // True if robA is older than robB relative to the head.
     bool isOlder(int robA, int robB) const;
     // Retires the head entry and handles BEQ misprediction and RET/CALL redirects.
